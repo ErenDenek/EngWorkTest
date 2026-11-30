@@ -1,12 +1,12 @@
 // cloudConfig.js — LinguaQuest AI Merkezi Yapılandırma Dosyası
 // admin-key-generator.html ile otomatik üretilmiştir.
 window.LINGUAQUEST_CONFIG = {
-    version: "v1.8.1",
+    version: "v1.9.0",
     users: [
         "ErenD.",
         "MustafaT.",
-        "MücaLed,
+        "MücaLed"
     ],
-    encodedToken: "LQENC:GgU7BAZnPBICCgYINzcudFx0dw8TOQEOMRAbOzEjZA4iGUBSbUYkNg==",
+    encodedToken: "LQENC:HGM1cypiHy4CKgoIFw1rfUVmQAM1DAAlah5pBCYXOAknKQNdbUYkNg==",
     gistId: "c3410f0daa69fadeefc1f09792511a5b"
 };
