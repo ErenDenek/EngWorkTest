@@ -50,13 +50,13 @@ class UIController {
         const clean = (text || "").toString().trim();
         if (!clean) return;
         if (this.ttsMuted && !force) return;
-        if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
 
         const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
             (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 
-        const doSpeak = () => {
+        const speakViaWebSpeech = () => {
             if (this.ttsMuted && !force) return;
+            if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
             try {
                 if (window.speechSynthesis.speaking || window.speechSynthesis.pending) {
                     window.speechSynthesis.cancel();
@@ -65,12 +65,18 @@ class UIController {
                     window.speechSynthesis.resume();
                 }
                 const utter = new SpeechSynthesisUtterance(clean);
-                const voice = this._preferredEnVoice || this.pickBestEnglishVoice();
-                if (voice) {
-                    utter.voice = voice;
-                    utter.lang = voice.lang || "en-US";
-                } else {
+                // iOS WebKit'te utter.voice atamak (özellikle yüklü olmayan Siri/Enhanced seslerde)
+                // sessiz hataya yol açabildiği için iOS'ta sadece lang='en-US' bırakılır.
+                if (isIOS) {
                     utter.lang = "en-US";
+                } else {
+                    const voice = this._preferredEnVoice || this.pickBestEnglishVoice();
+                    if (voice) {
+                        utter.voice = voice;
+                        utter.lang = voice.lang || "en-US";
+                    } else {
+                        utter.lang = "en-US";
+                    }
                 }
                 utter.rate = rate;
                 utter.pitch = 1.0;
@@ -79,23 +85,68 @@ class UIController {
             } catch (_) { }
         };
 
+        const playIOSAudioWithFallback = () => {
+            // Tek kelimelerde önbellekte gerçek MP3 varsa anında HTML5 Audio ile çal (iPhone'da %100 güvenilir)
+            const singleWord = /^[a-zA-Z-]+$/.test(clean) ? clean.toLowerCase() : null;
+            if (!this._audioCache) this._audioCache = new Map();
+            if (!this._audioPlayer) this._audioPlayer = new Audio();
+
+            if (singleWord && this._audioCache.has(singleWord)) {
+                const cachedUrl = this._audioCache.get(singleWord);
+                if (cachedUrl) {
+                    try {
+                        this._audioPlayer.pause();
+                        this._audioPlayer.src = cachedUrl;
+                        this._audioPlayer.playbackRate = rate < 0.75 ? 0.72 : 1.0;
+                        this._audioPlayer.play().catch(() => speakViaWebSpeech());
+                        return;
+                    } catch (_) { }
+                }
+            }
+
+            // Anında iOS WebSpeech (lang='en-US', voice atamadan) başlat ki kullanıcı dokunuş zinciri kopmasın
+            speakViaWebSpeech();
+
+            // Arka planda tek kelime için gerçek MP3 adresini önbelleğe al (sonraki dinlemeler için)
+            if (singleWord && !this._audioCache.has(singleWord)) {
+                this._audioCache.set(singleWord, null);
+                fetch(`https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(singleWord)}`)
+                    .then(r => r.ok ? r.json() : null)
+                    .then(data => {
+                        if (!Array.isArray(data)) return;
+                        for (const entry of data) {
+                            const ph = (entry.phonetics || []).find(p => p.audio && p.audio.trim());
+                            if (ph?.audio) {
+                                const url = ph.audio.startsWith("//") ? "https:" + ph.audio : ph.audio;
+                                this._audioCache.set(singleWord, url);
+                                break;
+                            }
+                        }
+                    })
+                    .catch(() => { });
+            }
+        };
+
         try {
             if (this._ttsTimer) {
                 clearTimeout(this._ttsTimer);
                 this._ttsTimer = null;
             }
-            // iOS Safari/PWA'da sesin engellenmemesi için kullanıcı tıklamasında (force) veya iOS'ta doğrudan senkron çal
-            if (force || isIOS) {
-                doSpeak();
+            if (isIOS) {
+                playIOSAudioWithFallback();
                 return;
             }
-            if (window.speechSynthesis.speaking || window.speechSynthesis.pending) {
+            if (force) {
+                speakViaWebSpeech();
+                return;
+            }
+            if (window.speechSynthesis && (window.speechSynthesis.speaking || window.speechSynthesis.pending)) {
                 window.speechSynthesis.cancel();
             }
             const wait = Math.max(80, delayMs);
             this._ttsTimer = setTimeout(() => {
                 this._ttsTimer = null;
-                doSpeak();
+                speakViaWebSpeech();
             }, wait);
         } catch (_) { }
     }
