@@ -52,31 +52,70 @@ class UIController {
         if (this.ttsMuted && !force) return;
         if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
 
+        const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+            (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+
+        const doSpeak = () => {
+            if (this.ttsMuted && !force) return;
+            try {
+                if (window.speechSynthesis.speaking || window.speechSynthesis.pending) {
+                    window.speechSynthesis.cancel();
+                }
+                if (window.speechSynthesis.paused) {
+                    window.speechSynthesis.resume();
+                }
+                const utter = new SpeechSynthesisUtterance(clean);
+                const voice = this._preferredEnVoice || this.pickBestEnglishVoice();
+                if (voice) {
+                    utter.voice = voice;
+                    utter.lang = voice.lang || "en-US";
+                } else {
+                    utter.lang = "en-US";
+                }
+                utter.rate = rate;
+                utter.pitch = 1.0;
+                utter.volume = 1.0;
+                window.speechSynthesis.speak(utter);
+            } catch (_) { }
+        };
+
         try {
             if (this._ttsTimer) {
                 clearTimeout(this._ttsTimer);
                 this._ttsTimer = null;
             }
-            window.speechSynthesis.cancel();
+            // iOS Safari/PWA'da sesin engellenmemesi için kullanıcı tıklamasında (force) veya iOS'ta doğrudan senkron çal
+            if (force || isIOS) {
+                doSpeak();
+                return;
+            }
+            if (window.speechSynthesis.speaking || window.speechSynthesis.pending) {
+                window.speechSynthesis.cancel();
+            }
             const wait = Math.max(80, delayMs);
             this._ttsTimer = setTimeout(() => {
                 this._ttsTimer = null;
-                if (this.ttsMuted && !force) return;
-                try {
-                    const utter = new SpeechSynthesisUtterance(clean);
-                    const voice = this._preferredEnVoice || this.pickBestEnglishVoice();
-                    if (voice) {
-                        utter.voice = voice;
-                        utter.lang = voice.lang || "en-US";
-                    } else {
-                        utter.lang = "en-US";
-                    }
-                    utter.rate = rate;
-                    utter.pitch = 1.0;
-                    window.speechSynthesis.speak(utter);
-                } catch (_) { }
+                doSpeak();
             }, wait);
         } catch (_) { }
+    }
+
+    setupMobileTTSUnlock() {
+        if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
+        if (this._ttsUnlocked) return;
+        const unlock = () => {
+            if (this._ttsUnlocked) return;
+            this._ttsUnlocked = true;
+            try {
+                const silent = new SpeechSynthesisUtterance("");
+                silent.volume = 0;
+                silent.lang = "en-US";
+                window.speechSynthesis.speak(silent);
+                this.pickBestEnglishVoice();
+            } catch (_) { }
+        };
+        document.addEventListener("touchstart", unlock, { once: true, passive: true });
+        document.addEventListener("click", unlock, { once: true, passive: true });
     }
 
     stopActiveRecognition() {
@@ -134,6 +173,7 @@ class UIController {
 
         // Doğal İngilizce Neural Ses (Web Speech API) hazırlığı
         this.updateTtsToggleUI();
+        this.setupMobileTTSUnlock();
         if ("speechSynthesis" in window) {
             this.pickBestEnglishVoice();
             window.speechSynthesis.onvoiceschanged = () => this.pickBestEnglishVoice();
@@ -4279,7 +4319,7 @@ class UIController {
                         lastProcessedResultIndex = -1;
                         rec.start();
                         return;
-                    } catch (_) {}
+                    } catch (_) { }
                 }
                 isListening = false;
                 micBtn.classList.remove("listening");
