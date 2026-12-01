@@ -85,46 +85,57 @@ class UIController {
             } catch (_) { }
         };
 
-        const playIOSAudioWithFallback = () => {
-            // Tek kelimelerde önbellekte gerçek MP3 varsa anında HTML5 Audio ile çal (iPhone'da %100 güvenilir)
+        const playIOSAudioWithFallback = async () => {
             const singleWord = /^[a-zA-Z-]+$/.test(clean) ? clean.toLowerCase() : null;
             if (!this._audioCache) this._audioCache = new Map();
             if (!this._audioPlayer) this._audioPlayer = new Audio();
+            this._audioPlayer.setAttribute("playsinline", "");
 
-            if (singleWord && this._audioCache.has(singleWord)) {
-                const cachedUrl = this._audioCache.get(singleWord);
-                if (cachedUrl) {
+            const playMp3 = (url) => {
+                if (!url) return false;
+                try {
+                    this._audioPlayer.pause();
+                    this._audioPlayer.src = url;
+                    this._audioPlayer.playbackRate = rate < 0.75 ? 0.75 : 1.0;
+                    const p = this._audioPlayer.play();
+                    if (p && typeof p.catch === "function") {
+                        p.catch(() => speakViaWebSpeech());
+                    }
+                    return true;
+                } catch (_) {
+                    return false;
+                }
+            };
+
+            if (singleWord) {
+                if (this._audioCache.has(singleWord)) {
+                    const cachedUrl = this._audioCache.get(singleWord);
+                    if (cachedUrl && playMp3(cachedUrl)) return;
+                } else {
                     try {
-                        this._audioPlayer.pause();
-                        this._audioPlayer.src = cachedUrl;
-                        this._audioPlayer.playbackRate = rate < 0.75 ? 0.72 : 1.0;
-                        this._audioPlayer.play().catch(() => speakViaWebSpeech());
-                        return;
+                        const res = await fetch(`https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(singleWord)}`);
+                        if (res.ok) {
+                            const data = await res.json();
+                            let foundUrl = null;
+                            if (Array.isArray(data)) {
+                                for (const entry of data) {
+                                    const ph = (entry.phonetics || []).find(p => p.audio && p.audio.trim());
+                                    if (ph?.audio) {
+                                        foundUrl = ph.audio.startsWith("//") ? "https:" + ph.audio : ph.audio;
+                                        break;
+                                    }
+                                }
+                            }
+                            this._audioCache.set(singleWord, foundUrl);
+                            if (foundUrl && playMp3(foundUrl)) return;
+                        } else {
+                            this._audioCache.set(singleWord, null);
+                        }
                     } catch (_) { }
                 }
             }
 
-            // Anında iOS WebSpeech (lang='en-US', voice atamadan) başlat ki kullanıcı dokunuş zinciri kopmasın
             speakViaWebSpeech();
-
-            // Arka planda tek kelime için gerçek MP3 adresini önbelleğe al (sonraki dinlemeler için)
-            if (singleWord && !this._audioCache.has(singleWord)) {
-                this._audioCache.set(singleWord, null);
-                fetch(`https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(singleWord)}`)
-                    .then(r => r.ok ? r.json() : null)
-                    .then(data => {
-                        if (!Array.isArray(data)) return;
-                        for (const entry of data) {
-                            const ph = (entry.phonetics || []).find(p => p.audio && p.audio.trim());
-                            if (ph?.audio) {
-                                const url = ph.audio.startsWith("//") ? "https:" + ph.audio : ph.audio;
-                                this._audioCache.set(singleWord, url);
-                                break;
-                            }
-                        }
-                    })
-                    .catch(() => { });
-            }
         };
 
         try {
@@ -152,17 +163,18 @@ class UIController {
     }
 
     setupMobileTTSUnlock() {
-        if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
+        if (typeof window === "undefined") return;
         if (this._ttsUnlocked) return;
         const unlock = () => {
             if (this._ttsUnlocked) return;
             this._ttsUnlocked = true;
             try {
-                const silent = new SpeechSynthesisUtterance("");
-                silent.volume = 0;
-                silent.lang = "en-US";
-                window.speechSynthesis.speak(silent);
-                this.pickBestEnglishVoice();
+                // iOS Safari & Chrome'da HTML5 <audio> oynatıcısını ilk dokunuşta aç (44 byte sessiz WAV)
+                if (!this._audioPlayer) this._audioPlayer = new Audio();
+                this._audioPlayer.setAttribute("playsinline", "");
+                this._audioPlayer.src = "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
+                const p = this._audioPlayer.play();
+                if (p && typeof p.catch === "function") p.catch(() => { });
             } catch (_) { }
         };
         document.addEventListener("touchstart", unlock, { once: true, passive: true });
