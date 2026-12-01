@@ -1,7 +1,7 @@
 // cloudConfig.js — LinguaQuest AI Merkezi Yapılandırma Dosyası
 // admin-key-generator.html ile otomatik üretilmiştir.
 window.LINGUAQUEST_CONFIG = {
-    version: "v2.0.1",
+    version: "v2.0.2",
     users: [
         "ErenD.",
         "MustafaT.",
