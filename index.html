@@ -34,11 +34,7 @@
         </div>
 
         <nav class="main-tabs">
-            <button class="tab-btn active" data-tab="map-view">
-                <span class="tab-icon">🗺️</span>
-                <span>Macera Haritası</span>
-            </button>
-            <button class="tab-btn" data-tab="sentence-practice-view">
+            <button class="tab-btn active" data-tab="sentence-practice-view">
                 <span class="tab-icon">✍️</span>
                 <span>Cümle Pratiği</span>
             </button>
@@ -49,6 +45,18 @@
             <button class="tab-btn" data-tab="pronunciation-view">
                 <span class="tab-icon">🎙️</span>
                 <span>Telaffuz Pratiği</span>
+            </button>
+            <button class="tab-btn" data-tab="grammar-guide-view">
+                <span class="tab-icon">📐</span>
+                <span>Gramer</span>
+            </button>
+            <button class="tab-btn" data-tab="paragraph-practice-view">
+                <span class="tab-icon">📝</span>
+                <span>Paragraf</span>
+            </button>
+            <button class="tab-btn" data-tab="story-reader-view">
+                <span class="tab-icon">📖</span>
+                <span>Hikaye</span>
             </button>
             <button class="tab-btn" data-tab="vocab-view">
                 <span class="tab-icon">📚</span>
@@ -112,35 +120,8 @@
     <!-- Ana İçerik Alanı -->
     <main class="app-container">
 
-        <!-- 1. GÖRÜNÜM: KIVRIMLI SVG MACERA HARİTASI VE 4 AŞAMALI GÜNLÜK ALT HARİTA -->
-        <section id="map-view" class="view-section active">
-            <div class="map-layout">
-                <!-- Sol: Kıvrımlı SVG Günler Haritası -->
-                <div class="world-map-card glass-panel">
-                    <div class="panel-header">
-                        <div>
-                            <h2>🌍 Günlük İlerleme Haritası</h2>
-                            <p class="text-muted">Görevleri tamamladıkça karakterin bir sonraki durağa ilerler.</p>
-                        </div>
-                        <button class="btn btn-secondary btn-sm" id="btn-warmup-srs">
-                            🧠 Günlük SRS Isınma Turu (<span id="warmup-count">0</span>)
-                        </button>
-                    </div>
-
-                    <div class="svg-map-wrapper" id="svg-map-container">
-                        <!-- JS tarafından dinamik kıvrımlı SVG Path ve Gün Düğümleri (Day 1, Day 2...) + Avatar buraya çizilir -->
-                    </div>
-                </div>
-
-                <!-- Sağ: Seçili Günün 4 Aşamalı Alt Haritası (Quest Panel) -->
-                <div class="day-quest-card glass-panel" id="day-quest-panel">
-                    <!-- JS tarafından seçili günün 4 aşaması buraya yüklenir -->
-                </div>
-            </div>
-        </section>
-
         <!-- 1.A GÖRÜNÜM: SERBEST CÜMLE PRATİĞİ (ÖN SEÇİM + 3 KATMANLI AI ARENASI) -->
-        <section id="sentence-practice-view" class="view-section">
+        <section id="sentence-practice-view" class="view-section active">
             <div id="sentence-practice-container">
                 <!-- JS tarafından önce çalışma alanı seçimi (Karışık, Seviye, Konu, Öğrenilen Kelimeler vb.), sonra cümle çeviri arenası çizilir -->
             </div>
@@ -158,6 +139,21 @@
             <div id="pronunciation-container">
                 <!-- JS tarafından telaffuz pratiği kurulum ve mikrofon ekranı çizilir -->
             </div>
+        </section>
+
+        <!-- 1.D GÖRÜNÜM: İNGİLİZCE GRAMER KONU ANLATIMI & ÖRNEK CÜMLELER -->
+        <section id="grammar-guide-view" class="view-section">
+            <div id="grammar-guide-container"></div>
+        </section>
+
+        <!-- 1.E GÖRÜNÜM: PARAGRAF YAZMA & ÇEVİRİ PRATİĞİ -->
+        <section id="paragraph-practice-view" class="view-section">
+            <div id="paragraph-practice-container"></div>
+        </section>
+
+        <!-- 1.F GÖRÜNÜM: İNTERAKTİF İNGİLİZCE HİKAYE OKUMA (SOL TIK KELİME / SAĞ TIK CÜMLE ÇEVİRİSİ) -->
+        <section id="story-reader-view" class="view-section">
+            <div id="story-reader-container"></div>
         </section>
 
         <!-- 2. GÖRÜNÜM: KELİME HAVUZU, OXFORD 3000 YÜKLEYİCİ & ARALIKLI TEKRAR (SRS) -->
@@ -502,6 +498,16 @@
                         </div>
                     </div>
 
+                    <div class="backup-card" style="margin-top:1rem;">
+                        <div style="display:flex;justify-content:space-between;align-items:center;width:100%;flex-wrap:wrap;gap:0.65rem;">
+                            <div>
+                                <h4>🧠 AI Prompt Editörü (Tüm Promptlara Doğrudan Müdahale Et)</h4>
+                                <p class="text-muted">Cümle üretme, alternatif cümle, basitleştirme ve çeviri kontrol promptlarının tamamını görün, dilediğiniz gibi düzenleyin veya varsayılana sıfırlayın.</p>
+                            </div>
+                            <button type="button" class="btn btn-accent btn-sm" id="btn-open-prompt-editor">✏️ Tüm Promptları Düzenle</button>
+                        </div>
+                    </div>
+
                     <div class="form-actions" style="justify-content:space-between;align-items:center;">
                         <div style="display:flex;gap:0.65rem;flex-wrap:wrap;">
                             <button class="btn btn-primary" id="btn-save-settings">💾 Ayarları Kaydet &amp; Buluta Gönder</button>
@@ -795,8 +801,56 @@
         </div>
     </div>
 
+    <!-- AI PROMPT EDİTÖRÜ MODALI (TÜM PROMPTLARI DÜZENLEME) -->
+    <div id="prompt-editor-modal" class="modal-overlay" style="display:none">
+        <div class="modal-window stage-modal-window">
+            <div class="modal-header">
+                <div>
+                    <span class="stage-badge">Gelişmiş AI Kontrolü</span>
+                    <h2>🧠 Tüm AI Promptlarını Düzenle</h2>
+                </div>
+                <button class="modal-close-btn" id="btn-close-prompt-editor">✕</button>
+            </div>
+            <div class="modal-body">
+                <p class="text-muted">
+                    Aşağıdaki 4 promptu dilediğiniz gibi değiştirebilirsiniz. Dinamik değişkenler:
+                    <code>{{cefrLevel}}</code>, <code>{{scenario}}</code>, <code>{{levelRule}}</code>, <code>{{grammarRule}}</code>.
+                    <em>Not: Uygulamanın çalışması için sondaki JSON alan adlarını koruyun.</em>
+                </p>
+
+                <div class="form-group">
+                    <label for="pe-arenaGenerate">1. Cümle Üretme Promptu (10 Cümle)</label>
+                    <textarea id="pe-arenaGenerate" class="form-textarea" rows="7" style="font-family:'JetBrains Mono',monospace;font-size:0.8rem;"></textarea>
+                </div>
+
+                <div class="form-group">
+                    <label for="pe-arenaAlternative">2. "🔄 Başka Cümle Öner" Promptu</label>
+                    <textarea id="pe-arenaAlternative" class="form-textarea" rows="6" style="font-family:'JetBrains Mono',monospace;font-size:0.8rem;"></textarea>
+                </div>
+
+                <div class="form-group">
+                    <label for="pe-arenaSimplify">3. "🐣 Basitleştir (Kolay Cümle)" Promptu</label>
+                    <textarea id="pe-arenaSimplify" class="form-textarea" rows="6" style="font-family:'JetBrains Mono',monospace;font-size:0.8rem;"></textarea>
+                </div>
+
+                <div class="form-group">
+                    <label for="pe-arenaEvaluate">4. Çeviri Kontrol &amp; Değerlendirme Promptu</label>
+                    <textarea id="pe-arenaEvaluate" class="form-textarea" rows="8" style="font-family:'JetBrains Mono',monospace;font-size:0.8rem;"></textarea>
+                </div>
+
+                <div class="form-actions" style="justify-content:space-between;margin-top:1.25rem;">
+                    <button type="button" class="btn btn-secondary" id="btn-reset-all-prompts">🔄 Tümünü Varsayılana Sıfırla</button>
+                    <button type="button" class="btn btn-primary" id="btn-save-all-prompts">💾 Tüm Promptları Kaydet</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
     <!-- KONFETİ & GÜN TAMAMLANDI KUTLAMA OVERLAY -->
     <canvas id="confetti-canvas"></canvas>
+
+    <!-- HİKAYE OKUMA KELİME / CÜMLE ÇEVİRİ POP-UP -->
+    <div id="story-translate-popup" class="story-popup" style="display:none;"></div>
 
     <!-- Bildirim Toast Alanı -->
     <div id="toast-container"></div>

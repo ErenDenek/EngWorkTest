@@ -204,6 +204,18 @@ class UIController {
 
     clearActiveQuizListeners() {
         this.stopActiveRecognition();
+        if (this._ttsTimer) {
+            clearTimeout(this._ttsTimer);
+            this._ttsTimer = null;
+        }
+        try {
+            if ("speechSynthesis" in window && (window.speechSynthesis.speaking || window.speechSynthesis.pending)) {
+                window.speechSynthesis.cancel();
+            }
+            if (this._audioPlayer) this._audioPlayer.pause();
+        } catch (_) { }
+        const storyPop = document.getElementById("story-translate-popup");
+        if (storyPop) storyPop.style.display = "none";
         if (this._activeQuizKeyHandler) {
             document.removeEventListener("keydown", this._activeQuizKeyHandler);
             this._activeQuizKeyHandler = null;
@@ -305,6 +317,9 @@ class UIController {
                 if (targetId === "sentence-practice-view") await this.renderSentencePracticeSetup();
                 if (targetId === "vocab-test-view") await this.renderVocabTestSetup();
                 if (targetId === "pronunciation-view") await this.renderPronunciationSetup();
+                if (targetId === "grammar-guide-view") await this.renderGrammarGuide();
+                if (targetId === "paragraph-practice-view") await this.renderParagraphPracticeSetup();
+                if (targetId === "story-reader-view") await this.renderStoryReaderSetup();
             });
         });
 
@@ -541,8 +556,8 @@ class UIController {
             });
         });
 
-        // Günlük SRS Isınma Turu
-        document.getElementById("btn-warmup-srs").addEventListener("click", () => this.openSRSWarmupModal());
+        // Günlük SRS Isınma Turu (varsa)
+        document.getElementById("btn-warmup-srs")?.addEventListener("click", () => this.openSRSWarmupModal());
 
         // Hata Telafi Sınavı Başlat
         document.getElementById("btn-start-mistake-exam").addEventListener("click", () => this.openMistakeRecoveryExam());
@@ -554,6 +569,19 @@ class UIController {
         });
         document.getElementById("btn-save-settings").addEventListener("click", () => this.saveSettingsForm());
         document.getElementById("btn-test-api").addEventListener("click", () => this.testGeminiConnection());
+        document.getElementById("btn-open-prompt-editor")?.addEventListener("click", () => this.openPromptEditorModal());
+        document.getElementById("btn-close-prompt-editor")?.addEventListener("click", () => {
+            document.getElementById("prompt-editor-modal").style.display = "none";
+        });
+        document.getElementById("btn-reset-all-prompts")?.addEventListener("click", () => {
+            const defs = window.geminiService.getDefaultPromptTemplates();
+            ["arenaGenerate", "arenaAlternative", "arenaSimplify", "arenaEvaluate"].forEach(k => {
+                const el = document.getElementById(`pe-${k}`);
+                if (el) el.value = defs[k] || "";
+            });
+            this.showToast("🔄 Varsayılan promptlar yüklendi. Kalıcı olması için Kaydet'e basın.");
+        });
+        document.getElementById("btn-save-all-prompts")?.addEventListener("click", () => this.savePromptEditorModal());
         document.getElementById("btn-scan-models").addEventListener("click", () => {
             const keyVal = document.getElementById("setting-api-key").value.trim();
             this.scanAndPopulateModels(keyVal, "setting-ai-model", "model-scan-info");
@@ -709,8 +737,16 @@ class UIController {
     // 1. KIVRIMLI SVG İLERLEME HARİTASI VE 4 AŞAMALI GÜNLÜK GÖREV PANELİ
     // =========================================================================
     async renderMapAndQuest() {
-        const overview = await window.gameEngine.getMapOverview();
         const container = document.getElementById("svg-map-container");
+        if (!container) {
+            const spView = document.getElementById("sentence-practice-view");
+            const spCont = document.getElementById("sentence-practice-container");
+            if (spView && spView.classList.contains("active") && spCont && !spCont.innerHTML.trim()) {
+                await this.renderSentencePracticeSetup();
+            }
+            return;
+        }
+        const overview = await window.gameEngine.getMapOverview();
         const days = overview.days;
         const avatarEmoji = overview.profile?.avatar || "🧙‍♂️";
 
@@ -2854,6 +2890,43 @@ class UIController {
         if (setVer) setVer.textContent = window.dbManager.getAppVersion();
     }
 
+    async openPromptEditorModal() {
+        const modal = document.getElementById("prompt-editor-modal");
+        if (!modal) return;
+        const defs = window.geminiService.getDefaultPromptTemplates();
+        const aiCfg = await window.geminiService.getConfig();
+        const saved = aiCfg?.customPrompts || {};
+
+        ["arenaGenerate", "arenaAlternative", "arenaSimplify", "arenaEvaluate"].forEach(k => {
+            const el = document.getElementById(`pe-${k}`);
+            if (el) el.value = (saved[k] || "").trim() || defs[k] || "";
+        });
+        modal.style.display = "flex";
+    }
+
+    async savePromptEditorModal() {
+        const defs = window.geminiService.getDefaultPromptTemplates();
+        const customPrompts = {};
+        ["arenaGenerate", "arenaAlternative", "arenaSimplify", "arenaEvaluate"].forEach(k => {
+            const val = (document.getElementById(`pe-${k}`)?.value || "").trim();
+            if (val && val !== (defs[k] || "").trim()) {
+                customPrompts[k] = val;
+            }
+        });
+
+        const existingCfg = await window.geminiService.getConfig();
+        await window.dbManager.put("settings", {
+            ...existingCfg,
+            key: "aiConfig",
+            customPrompts,
+            updatedAt: new Date().toISOString()
+        });
+
+        document.getElementById("prompt-editor-modal").style.display = "none";
+        await window.dbManager.syncToGitHubGist({ silent: true });
+        this.showToast("🧠 Tüm AI prompt değişiklikleriniz kaydedildi!");
+    }
+
     async saveSettingsForm() {
         const apiKey = document.getElementById("setting-api-key").value.trim();
         const model = document.getElementById("setting-ai-model").value;
@@ -3303,8 +3376,32 @@ class UIController {
             sourcePool: savedSp.sourcePool || "learning", // 'random_all' | 'learning' | 'mistakes' | 'mastered'
             cefrLevel: savedSp.cefrLevel || profile?.cefrLevel || "B1", // 'MIXED' | 'A1' | 'A2' | 'B1' | 'B2' | 'C1'
             topic: savedSp.topic || "Günlük Hayat",
+            grammarTopic: savedSp.grammarTopic || "MIXED",
             count: savedSp.count || 5 // 5 | 10
         };
+
+        const grammarTopicsList = [
+            { id: "MIXED", label: "🔀 Karışık (Tüm Gramer Konuları)" },
+            { id: "Simple Present (Geniş Zaman)", label: "Simple Present (Geniş Zaman)" },
+            { id: "Present Continuous (Şimdiki Zaman)", label: "Present Continuous (Şimdiki Zaman)" },
+            { id: "Simple Past (Geçmiş Zaman)", label: "Simple Past (Geçmiş Zaman)" },
+            { id: "Past Continuous (Şimdiki Zamanın Hikayesi)", label: "Past Continuous (was/were + ing)" },
+            { id: "Future Tense (will / be going to)", label: "Future (will / going to)" },
+            { id: "Present Perfect (have/has + V3)", label: "Present Perfect (have/has + V3)" },
+            { id: "Past Perfect (had + V3)", label: "Past Perfect (had + V3)" },
+            { id: "Modals (can, could, must, should, might)", label: "Modals (can/must/should/might)" },
+            { id: "Conditionals (If Clauses - Type 0, 1, 2, 3)", label: "Conditionals (If Clauses)" },
+            { id: "Passive Voice (Edilgen Çatı)", label: "Passive Voice (Edilgen Çatı)" },
+            { id: "Comparatives & Superlatives (Karşılaştırma)", label: "Comparatives & Superlatives" },
+            { id: "Prepositions (in, on, at, for, since, by)", label: "Prepositions (in/on/at/for/since)" },
+            { id: "Gerunds & Infinitives (doing / to do)", label: "Gerunds & Infinitives (V-ing / to V)" },
+            { id: "Relative Clauses (who, which, that, where)", label: "Relative Clauses (who/which/that)" },
+            { id: "Reported Speech (Dolaylı Anlatım)", label: "Reported Speech (Dolaylı Anlatım)" },
+            { id: "Question Forms & Tag Questions (Soru Cümleleri)", label: "Question Forms (Soru Cümleleri)" },
+            { id: "Articles & Quantifiers (a/an/the, some/any/much/many)", label: "Articles & Quantifiers (a/the/some)" },
+            { id: "Conjunctions & Linking Words (although, because, however)", label: "Conjunctions (Bağlaçlar)" },
+            { id: "Used to / Would (Geçmiş Alışkanlıklar)", label: "Used to / Would" }
+        ];
 
         const drawSetup = () => {
             container.innerHTML = `
@@ -3372,7 +3469,18 @@ class UIController {
                     </div>
 
                     <div class="setup-section-block">
-                        <h4>4. Cümle Sayısı</h4>
+                        <h4>4. Gramer Konusu (Karışık veya Tek Bir Konuya Odaklan)</h4>
+                        <div class="scenario-pills" data-group="grammarTopic">
+                            ${grammarTopicsList.map(g => `
+                                <button type="button" class="scenario-pill ${setupState.grammarTopic === g.id ? "active" : ""}" data-val="${g.id}">
+                                    ${g.label}
+                                </button>
+                            `).join("")}
+                        </div>
+                    </div>
+
+                    <div class="setup-section-block">
+                        <h4>5. Cümle Sayısı</h4>
                         <div class="scenario-pills" data-group="count">
                             <button type="button" class="scenario-pill ${setupState.count === 5 ? "active" : ""}" data-val="5">5 Cümle (Hızlı Pratik)</button>
                             <button type="button" class="scenario-pill ${setupState.count === 10 ? "active" : ""}" data-val="10">10 Cümle (Tam Arena)</button>
@@ -3444,7 +3552,7 @@ class UIController {
         `;
 
         const shownCustomHistory = new Set();
-        const gen = await window.geminiService.generateArenaSentences(finalWords, finalPhrases, setupState.topic, targetCefr, []);
+        const gen = await window.geminiService.generateArenaSentences(finalWords, finalPhrases, setupState.topic, targetCefr, [], setupState.grammarTopic || "MIXED");
         const sentences = (gen.sentences || []).slice(0, setupState.count);
         sentences.forEach(s => shownCustomHistory.add(s.turkish));
         let sIdx = 0;
@@ -3515,6 +3623,19 @@ class UIController {
 
             document.getElementById("btn-back-sentence-setup").addEventListener("click", () => this.renderSentencePracticeSetup());
 
+            // Enter ile kontrol et / doğruysa sonraki cümleye geç (Shift+Enter alt satır)
+            document.getElementById("sp-user-input")?.addEventListener("keydown", (e) => {
+                if (e.key === "Enter" && !e.shiftKey) {
+                    e.preventDefault();
+                    if (passedCurrent) {
+                        const nxt = document.getElementById("btn-sp-next") || document.getElementById("btn-sp-finish");
+                        if (nxt && !nxt.disabled) nxt.click();
+                    } else {
+                        document.getElementById("btn-sp-evaluate")?.click();
+                    }
+                }
+            });
+
             // 🐣 Basitleştir (Kolay Cümle) butonu
             document.getElementById("btn-sp-simplify").addEventListener("click", async () => {
                 const btnSimp = document.getElementById("btn-sp-simplify");
@@ -3556,7 +3677,8 @@ class UIController {
                         usePhrases,
                         setupState.topic,
                         targetCefr,
-                        Array.from(shownCustomHistory)
+                        Array.from(shownCustomHistory),
+                        setupState.grammarTopic || "MIXED"
                     );
                     if (altRes?.sentence) {
                         shownCustomHistory.add(altRes.sentence.turkish);
@@ -4424,6 +4546,887 @@ class UIController {
         document.addEventListener("keydown", this._activeQuizKeyHandler);
 
         updateWordUI();
+    }
+
+    // =========================================================================
+    // 6.D İNGİLİZCE GRAMER KONU ANLATIMI & ÖRNEK CÜMLELER
+    // =========================================================================
+    getGrammarGuideCatalog() {
+        return [
+            {
+                id: "Simple Present (Geniş Zaman)",
+                title: "Simple Present (Geniş Zaman)",
+                cefr: "A1",
+                desc: "Her gün yaptığımız alışkanlıkları, rutinleri ve genel doğruları anlatırken kullanılır.",
+                formula: "I / You / We / They + V1  |  He / She / It + V1 + s/es",
+                tip: "He, She, It öznelerinde fiile -s/-es gelir. Olumsuzda don't / doesn't kullanılır ve fiil yalın kalır.",
+                examples: [
+                    { en: "I drink coffee every morning.", tr: "Her sabah kahve içerim." },
+                    { en: "She works at a hospital.", tr: "O bir hastanede çalışır." },
+                    { en: "Do you speak English?", tr: "İngilizce konuşuyor musun?" }
+                ]
+            },
+            {
+                id: "Present Continuous (Şimdiki Zaman)",
+                title: "Present Continuous (Şimdiki Zaman)",
+                cefr: "A1",
+                desc: "Tam şu anda gerçekleşen olayları veya yakın gelecekteki kesin planları anlatmak için kullanılır.",
+                formula: "Subject + am / is / are + V-ing",
+                tip: "now, right now, at the moment gibi zaman ifadeleriyle çok sık kullanılır.",
+                examples: [
+                    { en: "I am studying English right now.", tr: "Şu anda İngilizce çalışıyorum." },
+                    { en: "They are watching a movie.", tr: "Onlar bir film izliyorlar." },
+                    { en: "Are you coming with us tonight?", tr: "Bu akşam bizimle geliyor musun?" }
+                ]
+            },
+            {
+                id: "Simple Past (Geçmiş Zaman)",
+                title: "Simple Past (Geçmiş Zaman)",
+                cefr: "A1",
+                desc: "Geçmişte belirli bir zamanda başlayıp bitmiş olayları anlatır.",
+                formula: "Subject + V2 (düzenli fiilde -ed)  |  Olumsuz: didn't + V1",
+                tip: "Olumsuz (didn't) ve soru (Did...?) cümlelerinde fiil 1. haline (yalın) döner!",
+                examples: [
+                    { en: "I visited my family yesterday.", tr: "Dün ailemi ziyaret ettim." },
+                    { en: "We went to Ankara last week.", tr: "Geçen hafta Ankara'ya gittik." },
+                    { en: "Did you finish your homework?", tr: "Ödevini bitirdin mi?" }
+                ]
+            },
+            {
+                id: "Past Continuous (Şimdiki Zamanın Hikayesi)",
+                title: "Past Continuous (was / were + V-ing)",
+                cefr: "A2",
+                desc: "Geçmişte belirli bir anda devam etmekte olan eylemleri anlatır (yapıyordum).",
+                formula: "Subject + was / were + V-ing",
+                tip: "Genellikle 'when' (olduğunda) ve 'while' (iken) bağlaçlarıyla Simple Past ile birlikte kullanılır.",
+                examples: [
+                    { en: "I was reading a book when you called.", tr: "Sen aradığında ben kitap okuyordum." },
+                    { en: "While it was raining, we stayed home.", tr: "Yağmur yağarken evde kaldık." },
+                    { en: "They were talking about the project.", tr: "Proje hakkında konuşuyorlardı." }
+                ]
+            },
+            {
+                id: "Future Tense (will / be going to)",
+                title: "Future Tense (will / going to)",
+                cefr: "A2",
+                desc: "Gelecek zaman. Anlık karar ve tahminlerde 'will', önceden planlanmış niyetlerde 'be going to' kullanılır.",
+                formula: "Subject + will + V1  |  Subject + am/is/are + going to + V1",
+                tip: "Konuşma anında karar veriyorsan 'I will help you', zaten biletini aldıysan 'I am going to travel' de.",
+                examples: [
+                    { en: "I will call you tomorrow.", tr: "Seni yarın arayacağım." },
+                    { en: "She is going to start a new job next Monday.", tr: "Gelecek Pazartesi yeni bir işe başlayacak." },
+                    { en: "It looks cloudy; it is going to rain.", tr: "Hava bulutlu görünüyor; yağmur yağacak." }
+                ]
+            },
+            {
+                id: "Present Perfect (have/has + V3)",
+                title: "Present Perfect (have / has + V3)",
+                cefr: "B1",
+                desc: "Geçmişte olup etkisi bugün süren olayları, hayat deneyimlerini veya az önce biten işleri anlatır.",
+                formula: "Subject + have / has + V3 (Past Participle)",
+                tip: "Kesin bir geçmiş zaman (yesterday, in 2020) varsa Present Perfect değil, Simple Past kullanılır.",
+                examples: [
+                    { en: "I have visited London twice.", tr: "Londra'yı iki kez ziyaret ettim." },
+                    { en: "She has just finished her report.", tr: "Raporunu az önce bitirdi." },
+                    { en: "Have you ever tried sushi?", tr: "Hiç suşi denedin mi?" }
+                ]
+            },
+            {
+                id: "Past Perfect (had + V3)",
+                title: "Past Perfect (had + V3)",
+                cefr: "B1",
+                desc: "Geçmişteki iki olaydan DAHA ÖNCE gerçekleşmiş olanı vurgular (-mıştı).",
+                formula: "Subject + had + V3",
+                tip: "Geçmişin geçmişi: 'Before I arrived, the train had already left.'",
+                examples: [
+                    { en: "When I arrived, the meeting had already started.", tr: "Ben vardığımda toplantı çoktan başlamıştı." },
+                    { en: "She had studied English before she moved abroad.", tr: "Yurt dışına taşınmadan önce İngilizce çalışmıştı." },
+                    { en: "I realized I had forgotten my keys.", tr: "Anahtarlarımı unuttuğumu fark ettim." }
+                ]
+            },
+            {
+                id: "Modals (can, could, must, should, might)",
+                title: "Modals (can, must, should, might)",
+                cefr: "A2",
+                desc: "Yetenek (can), tavsiye (should), zorunluluk (must/have to) ve olasılık (may/might) bildirir.",
+                formula: "Subject + Modal + V1 (her zaman yalın fiil)",
+                tip: "Modal fiillerden sonra asla 'to' veya '-s/-ed' gelmez (should go, must work).",
+                examples: [
+                    { en: "You should practice a little every day.", tr: "Her gün biraz pratik yapmalısın." },
+                    { en: "We must finish this task before Friday.", tr: "Bu görevi Cumadan önce bitirmeliyiz." },
+                    { en: "It might rain later today.", tr: "Bugün daha sonra yağmur yağabilir." }
+                ]
+            },
+            {
+                id: "Conditionals (If Clauses - Type 0, 1, 2, 3)",
+                title: "Conditionals (If Clauses)",
+                cefr: "B1",
+                desc: "Şart / koşul cümleleri: Type 1 (gerçek olasılık), Type 2 (hayali/şu an gerçek olmayan), Type 3 (geçmiş pişmanlık).",
+                formula: "Type 1: If + Present, will + V1  |  Type 2: If + V2, would + V1",
+                tip: "'If' bulunan yan cümlede genellikle 'will' kullanılmaz ('If it rains, we will stay' doğrudur).",
+                examples: [
+                    { en: "If you study regularly, you will improve fast.", tr: "Düzenli çalışırsan hızlı gelişirsin." },
+                    { en: "If I had more time, I would learn Spanish too.", tr: "Daha fazla zamanım olsaydı İspanyolca da öğrenirdim." },
+                    { en: "If we had left earlier, we wouldn't have missed the bus.", tr: "Daha erken çıksaydık otobüsü kaçırmazdık." }
+                ]
+            },
+            {
+                id: "Passive Voice (Edilgen Çatı)",
+                title: "Passive Voice (Edilgen Çatı)",
+                cefr: "B1",
+                desc: "İşi yapan kişiden çok, yapılan işin kendisi önemli olduğunda kullanılır (yapılır, yapıldı, yapılacak).",
+                formula: "Object + be (am/is/are/was/were/will be) + V3",
+                tip: "İşi yapanı belirtmek istersen cümlenin sonuna 'by ...' ekleyebilirsin.",
+                examples: [
+                    { en: "English is spoken all over the world.", tr: "İngilizce tüm dünyada konuşulur." },
+                    { en: "This bridge was built in 1973.", tr: "Bu köprü 1973 yılında inşa edildi." },
+                    { en: "The results will be announced tomorrow.", tr: "Sonuçlar yarın açıklanacak." }
+                ]
+            },
+            {
+                id: "Comparatives & Superlatives (Karşılaştırma)",
+                title: "Comparatives & Superlatives",
+                cefr: "A2",
+                desc: "İki şeyi karşılaştırırken (-er / more ... than), bir grubun en üstününü belirtirken (the -est / the most) kullanılır.",
+                formula: "Kısa sıfat: faster than / the fastest  |  Uzun sıfat: more useful than / the most useful",
+                tip: "Düzensizlere dikkat: good ➔ better ➔ the best | bad ➔ worse ➔ the worst.",
+                examples: [
+                    { en: "This app is easier than I expected.", tr: "Bu uygulama beklediğimden daha kolay." },
+                    { en: "Learning in context is more effective than memorizing.", tr: "Bağlam içinde öğrenmek ezberlemekten daha etkilidir." },
+                    { en: "This is the best coffee in town.", tr: "Bu şehirdeki en iyi kahve." }
+                ]
+            },
+            {
+                id: "Prepositions (in, on, at, for, since, by)",
+                title: "Prepositions (in / on / at / for / since)",
+                cefr: "A2",
+                desc: "Zaman ve yer bildiren edatlar. Büyükten küçüğe: in (yıl/ay/şehir) ➔ on (gün/yüzey) ➔ at (saat/nokta).",
+                formula: "in 2026 / in June  |  on Monday / on the table  |  at 8:00 / at home",
+                tip: "Süre miktarı için 'for' (for two hours), başlangıç noktası için 'since' (since Monday) kullanılır.",
+                examples: [
+                    { en: "I wake up at seven on weekdays.", tr: "Hafta içi günlerde saat yedide uyanırım." },
+                    { en: "She has lived in Izmir for five years.", tr: "Beş yıldır İzmir'de yaşıyor." },
+                    { en: "We have been friends since 2019.", tr: "2019'dan beri arkadaşız." }
+                ]
+            },
+            {
+                id: "Gerunds & Infinitives (doing / to do)",
+                title: "Gerunds & Infinitives (V-ing / to V)",
+                cefr: "B1",
+                desc: "Bazı fiillerden sonra V-ing (enjoy, avoid, finish, suggest), bazılarından sonra to + V1 (decide, want, plan, hope) gelir.",
+                formula: "enjoy + V-ing  |  decide + to + V1  |  Preposition + V-ing",
+                tip: "Edatlardan (in, on, at, without, before, after) sonra fiil HER ZAMAN -ing alır (without stopping).",
+                examples: [
+                    { en: "I enjoy listening to English podcasts.", tr: "İngilizce podcast dinlemekten keyif alırım." },
+                    { en: "They decided to move to a quieter city.", tr: "Daha sakin bir şehre taşınmaya karar verdiler." },
+                    { en: "Thank you for helping me today.", tr: "Bugün bana yardım ettiğin için teşekkürler." }
+                ]
+            },
+            {
+                id: "Relative Clauses (who, which, that, where)",
+                title: "Relative Clauses (who / which / that)",
+                cefr: "B1",
+                desc: "Bir ismi niteleyen sıfat cümlecikleri kurar: insanlar için 'who', nesneler için 'which', yerler için 'where'.",
+                formula: "the person who...  |  the book which/that...  |  the city where...",
+                tip: "Günlük konuşmada 'that' hem insanlar hem nesneler için yaygın biçimde kullanılır.",
+                examples: [
+                    { en: "The teacher who helped me was very patient.", tr: "Bana yardım eden öğretmen çok sabırlıydı." },
+                    { en: "This is the book that I recommended to you.", tr: "Sana tavsiye ettiğim kitap bu." },
+                    { en: "That is the cafe where we first met.", tr: "İlk tanıştığımız kafe orası." }
+                ]
+            },
+            {
+                id: "Reported Speech (Dolaylı Anlatım)",
+                title: "Reported Speech (Dolaylı Anlatım)",
+                cefr: "B2",
+                desc: "Bir başkasının söylediği sözü tırnak kullanmadan aktarmaya yarar (dedi ki...).",
+                formula: "He said (that) + zaman bir derece geçmişe kayar  |  She told me (that)...",
+                tip: "'said' tek başına kullanılır (He said he was tired), 'told' arkasından mutlaka kişi ister (He told ME...).",
+                examples: [
+                    { en: "She said that she was working on a new project.", tr: "Yeni bir proje üzerinde çalıştığını söyledi." },
+                    { en: "He told me he would call later.", tr: "Bana daha sonra arayacağını söyledi." },
+                    { en: "They asked if I could join the meeting.", tr: "Toplantıya katılıp katılamayacağımı sordular." }
+                ]
+            }
+        ];
+    }
+
+    async renderGrammarGuide(selectedId = null) {
+        this.clearActiveQuizListeners();
+        this.setMobileFocusMode(false);
+        const container = document.getElementById("grammar-guide-container");
+        if (!container) return;
+
+        const catalog = this.getGrammarGuideCatalog();
+        const profile = await window.dbManager.get("settings", "profile");
+        let activeId = selectedId || this._lastGrammarId || catalog[0].id;
+        if (!catalog.some(c => c.id === activeId)) activeId = catalog[0].id;
+        this._lastGrammarId = activeId;
+
+        const draw = () => {
+            const topic = catalog.find(c => c.id === activeId) || catalog[0];
+            container.innerHTML = `
+                <div class="grammar-layout">
+                    <div class="glass-panel" style="padding:1rem;">
+                        <h3 style="margin-bottom:0.75rem;">📐 Gramer Konuları (${catalog.length})</h3>
+                        <div class="grammar-topic-list">
+                            ${catalog.map(c => `
+                                <button type="button" class="grammar-topic-btn ${c.id === activeId ? "active" : ""}" data-gid="${c.id}">
+                                    <span>${c.title}</span>
+                                    <span class="tag-badge tag-cefr">${c.cefr}</span>
+                                </button>
+                            `).join("")}
+                        </div>
+                    </div>
+
+                    <div class="glass-panel">
+                        <div class="panel-header" style="margin-bottom:0.75rem;">
+                            <div>
+                                <span class="tag-badge tag-cefr">${topic.cefr} Seviyesi</span>
+                                <h2 style="margin-top:0.35rem;">${topic.title}</h2>
+                            </div>
+                            <div style="display:flex;gap:0.5rem;flex-wrap:wrap;">
+                                <button type="button" class="btn btn-accent btn-sm" id="btn-grammar-ai-deep">✨ AI ile Yeni Örnekler Üret</button>
+                                <button type="button" class="btn btn-primary btn-sm" id="btn-grammar-go-practice">✍️ Bu Konuda Cümle Pratiği ➔</button>
+                            </div>
+                        </div>
+
+                        <p style="font-size:0.98rem;line-height:1.65;">${topic.desc}</p>
+                        <div class="grammar-formula-box">📐 Yapı: ${topic.formula}</div>
+                        <div class="feedback-banner" style="background:rgba(245,158,11,0.14);color:#fbbf24;margin-top:0.4rem;">
+                            💡 <strong>İpucu:</strong> ${topic.tip}
+                        </div>
+
+                        <h4 style="margin-top:1.2rem;margin-bottom:0.65rem;">🗣️ Örnek Cümleler</h4>
+                        <div style="display:flex;flex-direction:column;gap:0.6rem;">
+                            ${topic.examples.map((ex, i) => `
+                                <div class="grammar-example-card">
+                                    <div>
+                                        <div style="font-weight:700;font-size:0.98rem;color:var(--accent-primary);">${ex.en}</div>
+                                        <div class="text-muted" style="font-size:0.88rem;margin-top:0.2rem;">${ex.tr}</div>
+                                    </div>
+                                    <button type="button" class="icon-btn btn-grammar-speak" data-en="${ex.en.replace(/"/g, "&quot;")}" title="İngilizce Dinle">🔊</button>
+                                </div>
+                            `).join("")}
+                        </div>
+
+                        <div id="grammar-ai-deep-box" style="margin-top:1.25rem;"></div>
+                    </div>
+                </div>
+            `;
+
+            container.querySelectorAll(".grammar-topic-btn").forEach(btn => {
+                btn.addEventListener("click", () => {
+                    activeId = btn.getAttribute("data-gid");
+                    this._lastGrammarId = activeId;
+                    draw();
+                });
+            });
+
+            container.querySelectorAll(".btn-grammar-speak").forEach(btn => {
+                btn.addEventListener("click", () => {
+                    this.speakEnglish(btn.getAttribute("data-en"), { force: true, delayMs: 80 });
+                });
+            });
+
+            document.getElementById("btn-grammar-go-practice")?.addEventListener("click", async () => {
+                const prefs = await window.dbManager.getProfilePrefs();
+                const sp = prefs.sentencePracticeConfig || {};
+                await window.dbManager.saveProfilePrefs({
+                    sentencePracticeConfig: { ...sp, grammarTopic: topic.id }
+                });
+                document.querySelector('.tab-btn[data-tab="sentence-practice-view"]')?.click();
+                this.showToast(`📐 Cümle Pratiği "${topic.title}" konusuna ayarlandı!`);
+            });
+
+            document.getElementById("btn-grammar-ai-deep")?.addEventListener("click", async () => {
+                const btn = document.getElementById("btn-grammar-ai-deep");
+                const box = document.getElementById("grammar-ai-deep-box");
+                btn.disabled = true;
+                btn.textContent = "⏳ AI Örnekler Hazırlıyor...";
+                box.innerHTML = `<div class="feedback-banner" style="background:var(--bg-elevated);">⏳ Yapay zeka <strong>${topic.title}</strong> için yeni örnekler ve sık hatalar üretiyor...</div>`;
+                try {
+                    const res = await window.geminiService.generateGrammarDeepDive(topic.title, profile?.cefrLevel || topic.cefr);
+                    box.innerHTML = `
+                        <div class="backup-card" style="width:100%;">
+                            <h4>🤖 AI Derinleştirilmiş Anlatım &amp; Ek Örnekler</h4>
+                            <p class="text-muted">${res.summary || ""}</p>
+                            <div style="display:flex;flex-direction:column;gap:0.55rem;width:100%;margin-top:0.5rem;">
+                                ${(res.examples || []).map(ex => `
+                                    <div class="grammar-example-card">
+                                        <div>
+                                            <div style="font-weight:700;color:var(--accent-primary);">${ex.en}</div>
+                                            <div class="text-muted" style="font-size:0.86rem;">${ex.tr} ${ex.note ? `• <em>(${ex.note})</em>` : ""}</div>
+                                        </div>
+                                        <button type="button" class="icon-btn btn-grammar-ai-speak" data-en="${(ex.en || "").replace(/"/g, "&quot;")}">🔊</button>
+                                    </div>
+                                `).join("")}
+                            </div>
+                            ${(res.commonMistakes || []).length > 0 ? `
+                                <h4 style="margin-top:0.85rem;">⚠️ Sık Yapılan Hatalar</h4>
+                                <div style="display:flex;flex-direction:column;gap:0.45rem;width:100%;">
+                                    ${res.commonMistakes.map(cm => `
+                                        <div class="paragraph-note-item">
+                                            <div><span class="txt-err">✗ ${cm.wrong}</span> ➔ <span class="txt-ok">✓ ${cm.right}</span></div>
+                                            <small class="text-muted">${cm.why || ""}</small>
+                                        </div>
+                                    `).join("")}
+                                </div>
+                            ` : ""}
+                        </div>
+                    `;
+                    box.querySelectorAll(".btn-grammar-ai-speak").forEach(b => {
+                        b.addEventListener("click", () => this.speakEnglish(b.getAttribute("data-en"), { force: true, delayMs: 80 }));
+                    });
+                } catch (err) {
+                    box.innerHTML = `<div class="feedback-banner" style="background:rgba(239,68,68,0.18);color:#f87171;">❌ ${err.message}</div>`;
+                } finally {
+                    btn.disabled = false;
+                    btn.textContent = "✨ AI ile Yeni Örnekler Üret";
+                }
+            });
+        };
+
+        draw();
+    }
+
+    // =========================================================================
+    // 6.E PARAGRAF YAZMA & ÇEVİRİ PRATİĞİ
+    // =========================================================================
+    async renderParagraphPracticeSetup() {
+        this.clearActiveQuizListeners();
+        this.setMobileFocusMode(false);
+        const container = document.getElementById("paragraph-practice-container");
+        if (!container) return;
+
+        const profile = await window.dbManager.get("settings", "profile");
+        const cfg = {
+            cefrLevel: profile?.cefrLevel || "B1",
+            topic: "Günlük Hayat",
+            lengthMode: "short", // 'short' | 'medium' | 'long'
+            wordSource: "learning" // 'learning' | 'random'
+        };
+
+        const draw = () => {
+            container.innerHTML = `
+                <div class="glass-panel practice-setup-card">
+                    <span class="quest-day-tag">YAZMA &amp; ÇEVİRİ ATÖLYESİ</span>
+                    <h2>📝 Paragraf Yazma &amp; Çeviri Pratiği</h2>
+                    <p class="text-muted">Yapay zeka seçtiğiniz seviye ve konuda akıcı bir Türkçe paragraf üretir; siz tamamını İngilizceye çevirirsiniz, AI cümle cümle kontrol eder.</p>
+
+                    <div class="setup-section-block">
+                        <h4>1. İngilizce Seviyesi (CEFR)</h4>
+                        <div class="scenario-pills" data-paragrp="cefrLevel">
+                            ${["A1", "A2", "B1", "B2", "C1"].map(l => `
+                                <button type="button" class="scenario-pill ${cfg.cefrLevel === l ? "active" : ""}" data-val="${l}">${l}</button>
+                            `).join("")}
+                        </div>
+                    </div>
+
+                    <div class="setup-section-block">
+                        <h4>2. Konu / Senaryo</h4>
+                        <div class="scenario-pills" data-paragrp="topic">
+                            {TOPICS_PLACEHOLDER}
+                        </div>
+                    </div>
+
+                    <div class="setup-section-block">
+                        <h4>3. Paragraf Uzunluğu</h4>
+                        <div class="scenario-pills" data-paragrp="lengthMode">
+                            <button type="button" class="scenario-pill ${cfg.lengthMode === "short" ? "active" : ""}" data-val="short">🐣 Kısa (3–4 Cümle)</button>
+                            <button type="button" class="scenario-pill ${cfg.lengthMode === "medium" ? "active" : ""}" data-val="medium">🌱 Orta (4–5 Cümle)</button>
+                            <button type="button" class="scenario-pill ${cfg.lengthMode === "long" ? "active" : ""}" data-val="long">🌳 Uzun (6–7 Cümle)</button>
+                        </div>
+                    </div>
+
+                    <div class="setup-section-block">
+                        <h4>4. Kelime Havuzu Entegrasyonu</h4>
+                        <div class="scenario-pills" data-paragrp="wordSource">
+                            <button type="button" class="scenario-pill ${cfg.wordSource === "learning" ? "active" : ""}" data-val="learning">🌱 Öğreniliyor Kelimelerimi Kat</button>
+                            <button type="button" class="scenario-pill ${cfg.wordSource === "random" ? "active" : ""}" data-val="random">🎲 Genel Seviye Kelimeleri</button>
+                        </div>
+                    </div>
+
+                    <div class="form-actions" style="justify-content:flex-end;margin-top:1.5rem;">
+                        <button type="button" class="btn btn-primary" id="btn-launch-paragraph-practice">📝 Türkçe Paragraf Üret ve Başla ➔</button>
+                    </div>
+                </div>
+            `.replace("{TOPICS_PLACEHOLDER}", [
+                "Günlük Hayat", "İş & Kariyer", "Seyahat & Kültür", "Teknoloji & Yapay Zeka", "Kısa Anı / Hikaye", "Sağlık & Spor"
+            ].map(tp => `<button type="button" class="scenario-pill ${cfg.topic === tp ? "active" : ""}" data-val="${tp}">${tp}</button>`).join(""));
+
+            container.querySelectorAll("[data-paragrp] [data-val]").forEach(btn => {
+                btn.addEventListener("click", () => {
+                    const grp = btn.closest("[data-paragrp]").getAttribute("data-paragrp");
+                    cfg[grp] = btn.getAttribute("data-val");
+                    draw();
+                });
+            });
+
+            document.getElementById("btn-launch-paragraph-practice")?.addEventListener("click", () => {
+                this.startParagraphPracticeSession(cfg);
+            });
+        };
+
+        draw();
+    }
+
+    async startParagraphPracticeSession(cfg) {
+        const container = document.getElementById("paragraph-practice-container");
+        this.setMobileFocusMode(true);
+        const allVocab = await window.dbManager.getAll("vocabulary");
+        const shuffle = (a) => [...a].sort(() => Math.random() - 0.5);
+        const targetWords = cfg.wordSource === "learning"
+            ? shuffle(allVocab.filter(v => v.status === "learning" || v.status === "review")).slice(0, 5)
+            : shuffle(allVocab.filter(v => v.cefr === cfg.cefrLevel)).slice(0, 5);
+
+        container.innerHTML = `<div class="glass-panel practice-setup-card" style="text-align:center;padding:2.5rem;">⏳ Yapay zeka <strong>${cfg.cefrLevel}</strong> seviyesinde, <strong>${cfg.topic}</strong> konusunda Türkçe paragraf hazırlıyor...</div>`;
+
+        const para = await window.geminiService.generateTurkishParagraph(cfg.topic, cfg.cefrLevel, cfg.lengthMode, targetWords);
+
+        container.innerHTML = `
+            <div class="glass-panel practice-setup-card">
+                <div class="focus-quiz-topbar">
+                    <button type="button" class="btn btn-secondary btn-sm focus-back-btn" id="btn-para-back">← Ayarlar</button>
+                    <span class="tag-badge tag-cefr">${cfg.cefrLevel} • ${cfg.topic}</span>
+                    <button type="button" class="btn btn-secondary btn-sm" id="btn-para-regenerate">🔄 Yeni Paragraf</button>
+                </div>
+
+                <h3 style="margin-top:0.5rem;">📝 ${para.title || "Türkçe Paragraf"}</h3>
+                <div class="paragraph-tr-box">${para.turkishParagraph}</div>
+
+                ${(para.keyHints || []).length > 0 ? `
+                    <div class="hints-toolbar" style="margin-top:0.5rem;">
+                        <button type="button" class="hint-chip-btn" id="btn-para-toggle-hints">💡 Anahtar Kelime İpuçlarını Göster</button>
+                    </div>
+                    <div id="para-hints-box" class="hint-reveal-box" style="display:none;">
+                        ${para.keyHints.map(h => `<span class="tag-badge" style="margin:0.15rem;">${h}</span>`).join(" ")}
+                    </div>
+                ` : ""}
+
+                <div class="form-group">
+                    <label for="para-user-english">İngilizce Çeviriniz:</label>
+                    <textarea id="para-user-english" class="form-textarea" rows="6" placeholder="Yukarıdaki Türkçe paragrafı İngilizce olarak buraya yazın..."></textarea>
+                </div>
+
+                <div class="form-actions" style="justify-content:flex-end;">
+                    <button type="button" class="btn btn-primary" id="btn-para-evaluate">🚀 Paragrafı AI ile Kontrol Et</button>
+                </div>
+
+                <div id="para-eval-result" style="margin-top:1rem;"></div>
+            </div>
+        `;
+
+        document.getElementById("btn-para-back")?.addEventListener("click", () => this.renderParagraphPracticeSetup());
+        document.getElementById("btn-para-regenerate")?.addEventListener("click", () => this.startParagraphPracticeSession(cfg));
+        document.getElementById("btn-para-toggle-hints")?.addEventListener("click", () => {
+            const hb = document.getElementById("para-hints-box");
+            if (hb) hb.style.display = hb.style.display === "none" ? "block" : "none";
+        });
+
+        document.getElementById("btn-para-evaluate")?.addEventListener("click", async () => {
+            const userText = (document.getElementById("para-user-english")?.value || "").trim();
+            if (userText.length < 10) {
+                this.showToast("⚠️ Lütfen önce paragrafın İngilizce çevirisini yazın.");
+                return;
+            }
+            const btn = document.getElementById("btn-para-evaluate");
+            const resBox = document.getElementById("para-eval-result");
+            btn.disabled = true;
+            btn.textContent = "⏳ AI Paragrafı İnceliyor...";
+            resBox.innerHTML = `<div class="feedback-banner" style="background:var(--bg-elevated);">⏳ Yapay zeka paragrafınızı cümle cümle kontrol ediyor...</div>`;
+
+            try {
+                const ev = await window.geminiService.evaluateParagraphTranslation(
+                    para.turkishParagraph,
+                    userText,
+                    cfg.cefrLevel,
+                    para.referenceEnglish
+                );
+                const passed = ev.score >= 70;
+                if (passed) {
+                    await window.dbManager.logDailyActivity(45, 3, ev.score);
+                    await this.updateHUD();
+                }
+                resBox.innerHTML = `
+                    <div class="feedback-banner" style="background:${passed ? "rgba(16,185,129,0.18)" : "rgba(245,158,11,0.18)"};color:${passed ? "#34d399" : "#fbbf24"};">
+                        <strong>${passed ? "✅ Harika İş!" : "💪 Güzel Deneme!"} Puan: ${ev.score}/100</strong>${passed ? " (+45 XP)" : ""}
+                        <p style="margin-top:0.35rem;color:var(--text-primary);font-weight:500;">${ev.overallFeedback || ""}</p>
+                    </div>
+
+                    ${(ev.sentenceNotes || []).length > 0 ? `
+                        <h4 style="margin-top:1rem;margin-bottom:0.5rem;">🔍 Cümle Bazlı Düzeltme &amp; İyileştirmeler</h4>
+                        <div style="display:flex;flex-direction:column;gap:0.55rem;">
+                            ${ev.sentenceNotes.map(n => `
+                                <div class="paragraph-note-item">
+                                    <div><span class="txt-err">Senin:</span> ${n.userPart || ""}</div>
+                                    <div style="margin-top:0.2rem;"><span class="txt-ok">Daha Doğal:</span> <strong>${n.betterPart || ""}</strong></div>
+                                    ${n.reason ? `<small class="text-muted">${n.reason}</small>` : ""}
+                                </div>
+                            `).join("")}
+                        </div>
+                    ` : ""}
+
+                    <div class="backup-card" style="margin-top:1rem;width:100%;">
+                        <div style="display:flex;justify-content:space-between;align-items:center;width:100%;gap:0.5rem;">
+                            <h4>🌟 İdeal İngilizce Versiyon (${cfg.cefrLevel})</h4>
+                            <button type="button" class="btn btn-secondary btn-sm" id="btn-para-speak-ideal">🔊 Paragrafı Dinle</button>
+                        </div>
+                        <p style="line-height:1.7;margin-top:0.4rem;">${ev.idealParagraph || para.referenceEnglish}</p>
+                    </div>
+                `;
+                document.getElementById("btn-para-speak-ideal")?.addEventListener("click", () => {
+                    this.speakEnglish(ev.idealParagraph || para.referenceEnglish, { force: true, delayMs: 80 });
+                });
+            } catch (err) {
+                resBox.innerHTML = `<div class="feedback-banner" style="background:rgba(239,68,68,0.18);color:#f87171;">❌ ${err.message}</div>`;
+            } finally {
+                btn.disabled = false;
+                btn.textContent = "🚀 Paragrafı AI ile Kontrol Et";
+            }
+        });
+    }
+
+    // =========================================================================
+    // 6.F İNTERAKTİF İNGİLİZCE HİKAYE OKUMA (SOL TIK KELİME / SAĞ TIK CÜMLE)
+    // =========================================================================
+    async renderStoryReaderSetup() {
+        this.clearActiveQuizListeners();
+        this.setMobileFocusMode(false);
+        const container = document.getElementById("story-reader-container");
+        if (!container) return;
+
+        const profile = await window.dbManager.get("settings", "profile");
+        const cfg = {
+            cefrLevel: profile?.cefrLevel || "B1",
+            topic: "Günlük Hayat",
+            lengthMode: "medium", // 'short' | 'medium' | 'long'
+            useLearningWords: true
+        };
+
+        const draw = () => {
+            container.innerHTML = `
+                <div class="glass-panel practice-setup-card">
+                    <span class="quest-day-tag">İNTERAKTİF OKUMA ATÖLYESİ</span>
+                    <h2>📖 İngilizce Hikaye Okuma</h2>
+                    <p class="text-muted">Seviyenize özel İngilizce hikaye üretin. Okurken <strong>kelimeye sol tıklayarak</strong> (mobilde dokunarak) kelimenin Türkçesini, <strong>cümleye sağ tıklayarak</strong> (mobilde uzun basarak veya <code>🇹🇷</code> simgesine dokunarak) tüm cümlenin Türkçesini pop-up ile görün.</p>
+
+                    <div class="setup-section-block">
+                        <h4>1. İngilizce Seviyesi (CEFR)</h4>
+                        <div class="scenario-pills" data-storygrp="cefrLevel">
+                            ${["A1", "A2", "B1", "B2", "C1"].map(l => `
+                                <button type="button" class="scenario-pill ${cfg.cefrLevel === l ? "active" : ""}" data-val="${l}">${l}</button>
+                            `).join("")}
+                        </div>
+                    </div>
+
+                    <div class="setup-section-block">
+                        <h4>2. Hikaye Türü / Konusu</h4>
+                        <div class="scenario-pills" data-storygrp="topic">
+                            ${["Günlük Hayat", "Gizem & Macera", "Bilim Kurgu", "Seyahat", "İş & Kariyer", "Komedi & Sürpriz"].map(tp => `
+                                <button type="button" class="scenario-pill ${cfg.topic === tp ? "active" : ""}" data-val="${tp}">${tp}</button>
+                            `).join("")}
+                        </div>
+                    </div>
+
+                    <div class="setup-section-block">
+                        <h4>3. Hikaye Uzunluğu</h4>
+                        <div class="scenario-pills" data-storygrp="lengthMode">
+                            <button type="button" class="scenario-pill ${cfg.lengthMode === "short" ? "active" : ""}" data-val="short">🐣 Kısa (~7 Cümle)</button>
+                            <button type="button" class="scenario-pill ${cfg.lengthMode === "medium" ? "active" : ""}" data-val="medium">🌱 Orta (~10 Cümle)</button>
+                            <button type="button" class="scenario-pill ${cfg.lengthMode === "long" ? "active" : ""}" data-val="long">🌳 Uzun (~13 Cümle)</button>
+                        </div>
+                    </div>
+
+                    <div class="form-actions" style="justify-content:flex-end;margin-top:1.5rem;">
+                        <button type="button" class="btn btn-primary" id="btn-launch-story-reader">📖 Hikaye Oluştur ve Oku ➔</button>
+                    </div>
+                </div>
+            `;
+
+            container.querySelectorAll("[data-storygrp] [data-val]").forEach(btn => {
+                btn.addEventListener("click", () => {
+                    const grp = btn.closest("[data-storygrp]").getAttribute("data-storygrp");
+                    cfg[grp] = btn.getAttribute("data-val");
+                    draw();
+                });
+            });
+
+            document.getElementById("btn-launch-story-reader")?.addEventListener("click", () => {
+                this.startStoryReaderSession(cfg);
+            });
+        };
+
+        draw();
+    }
+
+    positionStoryPopup(popupEl, clientX, clientY) {
+        popupEl.style.display = "block";
+        if (window.innerWidth <= 768) return; // Mobilde CSS bottom-sheet olarak yerleşir
+        const popW = popupEl.offsetWidth || 340;
+        const popH = popupEl.offsetHeight || 160;
+        let left = Math.min(Math.max(12, clientX - popW / 2), window.innerWidth - popW - 12);
+        let top = clientY + 14;
+        if (top + popH > window.innerHeight - 12) {
+            top = Math.max(12, clientY - popH - 14);
+        }
+        popupEl.style.left = `${left}px`;
+        popupEl.style.top = `${top}px`;
+    }
+
+    async startStoryReaderSession(cfg) {
+        const container = document.getElementById("story-reader-container");
+        const popupEl = document.getElementById("story-translate-popup");
+        this.setMobileFocusMode(true);
+
+        const allVocab = await window.dbManager.getAll("vocabulary");
+        const vocabMap = new Map();
+        for (const v of allVocab) {
+            if (v.term) vocabMap.set(v.term.toLowerCase(), v);
+        }
+        const shuffle = (a) => [...a].sort(() => Math.random() - 0.5);
+        const learningWords = shuffle(allVocab.filter(v => v.status === "learning" || v.status === "review")).slice(0, 6);
+
+        container.innerHTML = `<div class="glass-panel practice-setup-card" style="text-align:center;padding:2.5rem;">⏳ Yapay zeka <strong>${cfg.cefrLevel}</strong> seviyesinde, <strong>${cfg.topic}</strong> türünde interaktif İngilizce hikaye yazıyor...</div>`;
+
+        const story = await window.geminiService.generateInteractiveStory(cfg.topic, cfg.cefrLevel, cfg.lengthMode, learningWords);
+        const sentences = story.sentences || [];
+        const wordTrCache = new Map();
+
+        const renderSentenceTokens = (enText, sIdx) => {
+            const parts = (enText || "").split(/([A-Za-z']+)/);
+            return parts.map(part => {
+                if (/^[A-Za-z']+$/.test(part)) {
+                    const clean = part.replace(/^'+|'+$/g, "");
+                    if (clean) {
+                        return `<span class="story-word" data-word="${clean}" data-sidx="${sIdx}">${part}</span>`;
+                    }
+                }
+                return part;
+            }).join("");
+        };
+
+        container.innerHTML = `
+            <div class="glass-panel practice-setup-card">
+                <div class="focus-quiz-topbar">
+                    <button type="button" class="btn btn-secondary btn-sm focus-back-btn" id="btn-story-back">← Ayarlar</button>
+                    <span class="tag-badge tag-cefr">${cfg.cefrLevel} • ${cfg.topic}</span>
+                    <div style="display:flex;gap:0.4rem;">
+                        <button type="button" class="btn btn-secondary btn-sm" id="btn-story-listen-all">🔊 Tümünü Dinle</button>
+                        <button type="button" class="btn btn-primary btn-sm" id="btn-story-new">🔄 Yeni Hikaye</button>
+                    </div>
+                </div>
+
+                <div style="margin:0.65rem 0 0.85rem;">
+                    <h2>${story.title || "English Story"}</h2>
+                    <small class="text-muted">🖱️ <strong>Sol Tık / Dokun:</strong> Kelime çevirisi • 🖱️ <strong>Sağ Tık / Uzun Bas / 🇹🇷:</strong> Cümle çevirisi</small>
+                </div>
+
+                <div class="story-paper" id="story-paper-body">
+                    ${sentences.map((s, idx) => `
+                        <span class="story-sentence" data-sidx="${idx}">${renderSentenceTokens(s.en, idx)}</span><button type="button" class="story-sent-tr-btn" data-sidx="${idx}" title="Bu cümleyi Türkçeye çevir (veya cümleye sağ tıkla)">🇹🇷</button>
+                    `).join(" ")}
+                </div>
+
+                <div class="form-actions" style="justify-content:flex-end;margin-top:1.1rem;">
+                    <button type="button" class="btn btn-accent" id="btn-story-finish">✅ Okumayı Tamamla (+25 XP)</button>
+                </div>
+            </div>
+        `;
+
+        const hidePopup = () => {
+            if (popupEl) popupEl.style.display = "none";
+            container.querySelectorAll(".active-word, .active-sent").forEach(el => {
+                el.classList.remove("active-word", "active-sent");
+            });
+        };
+
+        const showSentencePopup = (sIdx, x, y) => {
+            const sent = sentences[sIdx];
+            if (!sent || !popupEl) return;
+            hidePopup();
+            const sentEl = container.querySelector(`.story-sentence[data-sidx="${sIdx}"]`);
+            if (sentEl) sentEl.classList.add("active-sent");
+
+            popupEl.innerHTML = `
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;margin-bottom:0.45rem;">
+                    <span class="tag-badge tag-cefr">🇹🇷 Cümle Çevirisi</span>
+                    <div style="display:flex;gap:0.35rem;">
+                        <button type="button" class="icon-btn" id="btn-pop-speak" style="padding:0.15rem 0.5rem;">🔊</button>
+                        <button type="button" class="icon-btn" id="btn-pop-close" style="padding:0.15rem 0.5rem;">✕</button>
+                    </div>
+                </div>
+                <div style="font-size:0.86rem;color:var(--text-secondary);margin-bottom:0.4rem;">"${sent.en}"</div>
+                <div style="font-size:0.98rem;font-weight:700;color:var(--text-primary);">${sent.tr}</div>
+            `;
+            this.positionStoryPopup(popupEl, x, y);
+            document.getElementById("btn-pop-close")?.addEventListener("click", hidePopup);
+            document.getElementById("btn-pop-speak")?.addEventListener("click", () => {
+                this.speakEnglish(sent.en, { force: true, delayMs: 80 });
+            });
+        };
+
+        const showWordPopup = async (wordStr, sIdx, wordEl, x, y) => {
+            if (!wordStr || !popupEl) return;
+            hidePopup();
+            wordEl.classList.add("active-word");
+
+            const lower = wordStr.toLowerCase();
+            const sentEn = sentences[sIdx]?.en || "";
+            const localMatch = vocabMap.get(lower)
+                || vocabMap.get(lower.replace(/(s|es|ed|ing)$/, ""))
+                || null;
+
+            const renderWordContent = (trVal, posVal, noteVal, existingItem) => {
+                popupEl.innerHTML = `
+                    <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;margin-bottom:0.35rem;">
+                        <div>
+                            <strong style="font-size:1.1rem;color:var(--accent-primary);">${wordStr}</strong>
+                            <span class="tag-badge" style="margin-left:0.3rem;">${posVal || "word"}</span>
+                        </div>
+                        <div style="display:flex;gap:0.35rem;">
+                            <button type="button" class="icon-btn" id="btn-pop-speak" style="padding:0.15rem 0.5rem;">🔊</button>
+                            <button type="button" class="icon-btn" id="btn-pop-close" style="padding:0.15rem 0.5rem;">✕</button>
+                        </div>
+                    </div>
+                    <div style="font-size:1rem;font-weight:700;margin-bottom:0.25rem;">${trVal}</div>
+                    ${noteVal ? `<div class="text-muted" style="font-size:0.8rem;margin-bottom:0.45rem;">${noteVal}</div>` : ""}
+                    <button type="button" class="btn btn-primary btn-sm" id="btn-pop-add-learn" style="width:100%;margin-top:0.35rem;">
+                        ${existingItem ? "🌱 Öğreniliyor Listesine Al" : "➕ Havuza & Öğreniliyor Listesine Ekle"}
+                    </button>
+                `;
+                this.positionStoryPopup(popupEl, x, y);
+                document.getElementById("btn-pop-close")?.addEventListener("click", hidePopup);
+                document.getElementById("btn-pop-speak")?.addEventListener("click", () => {
+                    this.speakEnglish(wordStr, { force: true, delayMs: 80 });
+                });
+                document.getElementById("btn-pop-add-learn")?.addEventListener("click", async () => {
+                    if (existingItem) {
+                        await window.dbManager.updateWordSRS(existingItem.id, "learn");
+                        this.showToast(`🌱 "${existingItem.term}" Öğreniliyor listesine alındı!`);
+                    } else {
+                        await window.dbManager.importBulkVocabulary([{
+                            term: lower,
+                            category: "word",
+                            partOfSpeech: posVal || "word",
+                            cefr: cfg.cefrLevel,
+                            meanings: [{ tr: trVal, context: "Hikaye", example: sentEn, exampleTr: sentences[sIdx]?.tr || "" }]
+                        }]);
+                        const freshAll = await window.dbManager.getAll("vocabulary");
+                        const addedItem = freshAll.find(v => (v.term || "").toLowerCase() === lower);
+                        if (addedItem) {
+                            vocabMap.set(lower, addedItem);
+                            await window.dbManager.updateWordSRS(addedItem.id, "learn");
+                        }
+                        this.showToast(`➕ "${lower}" havuza eklendi ve Öğreniliyor olarak işaretlendi!`);
+                    }
+                    hidePopup();
+                });
+            };
+
+            if (localMatch) {
+                const trMain = localMatch.meanings?.[0]?.tr || "";
+                const trExtra = localMatch.meanings?.[1]?.tr ? `Diğer anlam: ${localMatch.meanings[1].tr}` : "";
+                renderWordContent(trMain, localMatch.partOfSpeech, trExtra, localMatch);
+                return;
+            }
+
+            const cacheKey = `${lower}::${sIdx}`;
+            if (wordTrCache.has(cacheKey)) {
+                const c = wordTrCache.get(cacheKey);
+                renderWordContent(c.tr, c.pos, c.note, null);
+                return;
+            }
+
+            popupEl.innerHTML = `<div class="text-muted">⏳ <strong>${wordStr}</strong> çevriliyor...</div>`;
+            this.positionStoryPopup(popupEl, x, y);
+            const res = await window.geminiService.translateWordInContext(wordStr, sentEn);
+            if (res) {
+                wordTrCache.set(cacheKey, res);
+                renderWordContent(res.tr, res.pos, res.note, null);
+            }
+        };
+
+        const paper = document.getElementById("story-paper-body");
+
+        // Sol Tık (Kelime Çevirisi) & 🇹🇷 Butonu (Cümle Çevirisi)
+        paper.addEventListener("click", (e) => {
+            e.stopPropagation();
+            const trBtn = e.target.closest(".story-sent-tr-btn");
+            if (trBtn) {
+                const sIdx = parseInt(trBtn.getAttribute("data-sidx"), 10);
+                showSentencePopup(sIdx, e.clientX, e.clientY);
+                return;
+            }
+            const wordEl = e.target.closest(".story-word");
+            if (wordEl) {
+                const w = wordEl.getAttribute("data-word");
+                const sIdx = parseInt(wordEl.getAttribute("data-sidx"), 10);
+                showWordPopup(w, sIdx, wordEl, e.clientX, e.clientY);
+            }
+        });
+
+        // Sağ Tık (Desktop Cümle Çevirisi Pop-up)
+        paper.addEventListener("contextmenu", (e) => {
+            const sentEl = e.target.closest(".story-sentence");
+            if (!sentEl) return;
+            e.preventDefault();
+            e.stopPropagation();
+            const sIdx = parseInt(sentEl.getAttribute("data-sidx"), 10);
+            showSentencePopup(sIdx, e.clientX, e.clientY);
+        });
+
+        // Mobil Uzun Basma (480ms) -> Cümle Çevirisi Pop-up
+        let longPressTimer = null;
+        paper.addEventListener("touchstart", (e) => {
+            const sentEl = e.target.closest(".story-sentence");
+            if (!sentEl) return;
+            const touch = e.touches?.[0];
+            const sIdx = parseInt(sentEl.getAttribute("data-sidx"), 10);
+            longPressTimer = setTimeout(() => {
+                longPressTimer = null;
+                showSentencePopup(sIdx, touch?.clientX || 100, touch?.clientY || 200);
+            }, 480);
+        }, { passive: true });
+        ["touchend", "touchmove", "touchcancel"].forEach(evName => {
+            paper.addEventListener(evName, () => {
+                if (longPressTimer) {
+                    clearTimeout(longPressTimer);
+                    longPressTimer = null;
+                }
+            }, { passive: true });
+        });
+
+        const closeOnOutsideClick = (e) => {
+            if (popupEl.style.display === "block" && !popupEl.contains(e.target) && !paper.contains(e.target)) {
+                hidePopup();
+            }
+        };
+        document.addEventListener("click", closeOnOutsideClick);
+
+        document.getElementById("btn-story-back")?.addEventListener("click", () => {
+            document.removeEventListener("click", closeOnOutsideClick);
+            hidePopup();
+            this.renderStoryReaderSetup();
+        });
+        document.getElementById("btn-story-new")?.addEventListener("click", () => {
+            document.removeEventListener("click", closeOnOutsideClick);
+            hidePopup();
+            this.startStoryReaderSession(cfg);
+        });
+        document.getElementById("btn-story-listen-all")?.addEventListener("click", () => {
+            const fullEn = sentences.map(s => s.en).join(" ");
+            this.speakEnglish(fullEn, { force: true, delayMs: 80, rate: 0.86 });
+        });
+        document.getElementById("btn-story-finish")?.addEventListener("click", async () => {
+            document.removeEventListener("click", closeOnOutsideClick);
+            hidePopup();
+            await window.dbManager.logDailyActivity(25, 0, null);
+            await this.updateHUD();
+            this.launchConfetti();
+            this.showToast("📖 Hikaye okuması tamamlandı! (+25 XP)");
+            this.renderStoryReaderSetup();
+        });
     }
 
     // =========================================================================

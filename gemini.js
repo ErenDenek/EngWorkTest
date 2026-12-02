@@ -132,15 +132,10 @@ class GeminiService {
         return "İLERİ B2/C1 SEVİYESİ: 10-15 kelimelik akıcı, doğal ve nüanslı cümleler kur.";
     }
 
-    // 1. Aşama 3 & Cümle Pratiği: 10 Türkçe -> İngilizce Cümle Üretimi (Hedef Kelime/Kalıplar + CEFR + Senaryo + İpuçlu)
-    async generateArenaSentences(words, phrases, scenario = "Günlük Hayat", cefrLevel = "B1", excludeTurkish = []) {
-        const allTargets = [...words, ...phrases];
-        const levelRule = this.getLevelComplexityRules(cefrLevel);
-
-        if (await this.isLiveMode()) {
-            try {
-                const sys = `Sen uzman bir İngilizce-Türkçe dil koçusun. Kullanıcının İngilizce seviyesi "${cefrLevel}" (CEFR) ve seçtiği senaryo "${scenario}".
-ZORUNLU SEVİYE KURALI: ${levelRule}
+    getDefaultPromptTemplates() {
+        return {
+            arenaGenerate: `Sen uzman bir İngilizce-Türkçe dil koçusun. Kullanıcının İngilizce seviyesi "{{cefrLevel}}" (CEFR) ve seçtiği senaryo "{{scenario}}".
+ZORUNLU SEVİYE KURALI: {{levelRule}}{{grammarRule}}
 Bu kurala birebir uyarak doğal, birbirinden farklı 10 adet Türkçe cümle üreteceksin. Kullanıcı bu Türkçe cümleleri İngilizceye çevirecek.
 JSON formatında yanıt ver:
 {
@@ -155,13 +150,83 @@ JSON formatında yanıt ver:
       "referenceEnglish": "İdeal İngilizce karşılığı"
     }
   ]
-}`;
+}`,
+            arenaAlternative: `Sen uzman bir İngilizce-Türkçe dil koçusun. Kullanıcı mevcut cümleyi beğenmedi veya başka bir cümle örneği görmek istiyor.
+Kullanıcının seviyesi "{{cefrLevel}}" (CEFR) ve seçtiği konu "{{scenario}}".
+ZORUNLU SEVİYE KURALI: {{levelRule}}{{grammarRule}}
+Önceki cümlelerden tamamen farklı, yepyeni bir Türkçe cümle ve çeviri ipuçları üret.
+JSON formatında yanıt ver:
+{
+  "turkish": "Yeni Türkçe cümle",
+  "targetTerms": ["hedef_kelime_veya_kalip"],
+  "hint": "Kısa ipucu: hangi anlam ve zaman kullanıldığı",
+  "grammarTip": "Kısa gramer / yapı ipucu",
+  "starterWords": "Cümle başlangıcı ilk 2 kelime...",
+  "referenceEnglish": "İdeal İngilizce karşılığı"
+}`,
+            arenaSimplify: `Sen başlangıç seviyesi (A1) İngilizce öğretmenisin. Kullanıcı verilen Türkçe cümleyi çok zor buldu.
+Aynı anlamı veya aynı hedef kelimeyi kullanarak EN FAZLA 4-5 KELİMELİK, çocukların bile kolayca çevirebileceği çok basit bir Türkçe cümle ve İngilizce karşılığını yaz.
+JSON formatında yanıt ver:
+{
+  "turkish": "Çok basit 4-5 kelimelik Türkçe cümle",
+  "targetTerms": ["hedef_kelime"],
+  "hint": "Çok basit ipucu",
+  "grammarTip": "Örn: Sadece Özne + Fiil + Nesne (I + verb + noun)",
+  "starterWords": "İlk 2 kelime...",
+  "referenceEnglish": "4-5 kelimelik basit İngilizce cümle"
+}`,
+            arenaEvaluate: `Sen sabırlı, sıcakkanlı ve pratik bir İngilizce öğretmenisin. Kullanıcının seviyesi "{{cefrLevel}}" (CEFR).
+ÇOK ÖNEMLİ KURALLAR (BUNLARA KESİNLİKLE UY):
+1. Büyük/küçük harf hatalarından (ör. sunday / Sunday), noktalama eksikliğinden veya bitişik/ayrı yazım gibi ufak yazım detaylarından (ör. everyday / every day) KESİNLİKLE puan kırma ve bunları hata olarak eleştirme!
+2. "Zaman zarfı, sıfat, edat tümleci" gibi ağır akademik dilbilgisi terimleri KULLANMA. Kısa, samimi ve anlaşılır cümlelerle (en fazla 1-2 cümle) anlat.
+3. Cümlenin anlamı anlaşılıyorsa yüksek puan ver (80-100). Sadece kelimenin kendisi yanlışsa (ör. except yerine expect yazılmışsa) "expect yerine except (hariç) kullanmalısın" diye tek cümlede nazikçe belirt.
+4. "nativeTouch" ve "alternativeVersion" alanlarında KESİNLİKLE resmi, ağır veya uzun cümleler (ör. "I am employed six days a week...") önerme! Kullanıcının seviyesine ({{cefrLevel}}) uygun, günlük konuşmada gerçekten kullanılan basit, kısa ve samimi bir alternatif ver (ör. "I work every day but Sunday." veya "I don't work on Sundays.").
+
+JSON formatında yanıt ver:
+{
+  "score": 0-100 arası tam sayı,
+  "grammarFeedback": "1. Katman: Kısa, motive edici ve anlaşılır 1-2 cümlelik değerlendirme (ağır terimler yok, küçük harf/noktalama eleştirisi yok)",
+  "correctedSentence": "En basit ve doğal düzeltilmiş hali",
+  "nativeTouch": "2. Katman: Günlük hayatta ana dili İngilizce olan birinin bunu nasıl kısa ve basitçe söyleyeceği (1 cümle)",
+  "alternativeVersion": "3. Katman: Aynı seviyede ({{cefrLevel}}) çok basit ve akılda kalıcı alternatif bir cümle",
+  "missedTargets": ["yalnızca anlamı tamamen bozan yanlış/eksik hedef kelimeler (varsa)"]
+}`
+        };
+    }
+
+    async resolveSystemPrompt(promptKey, vars = {}) {
+        const defaults = this.getDefaultPromptTemplates();
+        const aiCfg = await this.getConfig();
+        let tpl = (aiCfg?.customPrompts?.[promptKey] || "").trim() || defaults[promptKey] || "";
+        for (const [k, v] of Object.entries(vars)) {
+            tpl = tpl.split(`{{${k}}}`).join(v ?? "");
+        }
+        return tpl;
+    }
+
+    // 1. Aşama 3 & Cümle Pratiği: 10 Türkçe -> İngilizce Cümle Üretimi (Hedef Kelime/Kalıplar + CEFR + Senaryo + Gramer + İpuçlu)
+    async generateArenaSentences(words, phrases, scenario = "Günlük Hayat", cefrLevel = "B1", excludeTurkish = [], grammarTopic = "MIXED") {
+        const allTargets = [...words, ...phrases];
+        const levelRule = this.getLevelComplexityRules(cefrLevel);
+
+        if (await this.isLiveMode()) {
+            try {
+                const grammarRule = (grammarTopic && grammarTopic !== "MIXED")
+                    ? `\nZORUNLU GRAMER KONUSU: Üreteceğin tüm cümleler özellikle "${grammarTopic}" gramer yapısını pratik ettirecek şekilde kurulmalıdır.`
+                    : "";
+                const sys = await this.resolveSystemPrompt("arenaGenerate", {
+                    cefrLevel,
+                    scenario,
+                    levelRule,
+                    grammarRule
+                });
                 const termSummary = allTargets.map(t => `- "${t.term}" (${t.partOfSpeech}): ${(t.meanings || []).map(m => m.tr).join(" / ")}`).join("\n");
                 const avoidNote = excludeTurkish.length > 0
                     ? `\nKesinlikle şu cümleleri tekrar etme:\n${excludeTurkish.slice(-8).map(s => `- ${s}`).join("\n")}`
                     : "";
                 const prompt = `Kullanıcı Seviyesi: ${cefrLevel}
 Senaryo / Konu: ${scenario}
+Gramer Konusu: ${grammarTopic && grammarTopic !== "MIXED" ? grammarTopic : "Karışık (Seviyeye uygun tüm konular)"}
 Hedeflenen kelime ve kalıplar:
 ${termSummary}
 
@@ -184,25 +249,21 @@ Lütfen ${cefrLevel} seviyesinin kelime uzunluğu sınırına KESİNLİKLE uyara
     }
 
     // Tekil "🔄 Başka Cümle Öner" Üreticisi (Mevcut ve önceki cümlelerden farklı tek bir yeni cümle getirir)
-    async generateSingleAlternativeSentence(words, phrases, scenario = "Günlük Hayat", cefrLevel = "B1", excludedTurkishList = []) {
+    async generateSingleAlternativeSentence(words, phrases, scenario = "Günlük Hayat", cefrLevel = "B1", excludedTurkishList = [], grammarTopic = "MIXED") {
         const allTargets = [...words, ...phrases];
         const levelRule = this.getLevelComplexityRules(cefrLevel);
 
         if (await this.isLiveMode()) {
             try {
-                const sys = `Sen uzman bir İngilizce-Türkçe dil koçusun. Kullanıcı mevcut cümleyi beğenmedi veya başka bir cümle örneği görmek istiyor.
-Kullanıcının seviyesi "${cefrLevel}" (CEFR) ve seçtiği konu "${scenario}".
-ZORUNLU SEVİYE KURALI: ${levelRule}
-Önceki cümlelerden tamamen farklı, yepyeni bir Türkçe cümle ve çeviri ipuçları üret.
-JSON formatında yanıt ver:
-{
-  "turkish": "Yeni Türkçe cümle",
-  "targetTerms": ["hedef_kelime_veya_kalip"],
-  "hint": "Kısa ipucu: hangi anlam ve zaman kullanıldığı",
-  "grammarTip": "Kısa gramer / yapı ipucu",
-  "starterWords": "Cümle başlangıcı ilk 2 kelime...",
-  "referenceEnglish": "İdeal İngilizce karşılığı"
-}`;
+                const grammarRule = (grammarTopic && grammarTopic !== "MIXED")
+                    ? `\nZORUNLU GRAMER KONUSU: Cümle özellikle "${grammarTopic}" gramer yapısını kullanmalıdır.`
+                    : "";
+                const sys = await this.resolveSystemPrompt("arenaAlternative", {
+                    cefrLevel,
+                    scenario,
+                    levelRule,
+                    grammarRule
+                });
                 const termSummary = allTargets.map(t => `- "${t.term}" (${t.partOfSpeech}): ${(t.meanings || []).map(m => m.tr).join(" / ")}`).join("\n");
                 const avoidText = excludedTurkishList.slice(-12).map(s => `- "${s}"`).join("\n");
                 const prompt = `Kullanıcı Seviyesi: ${cefrLevel}
@@ -237,17 +298,7 @@ ${avoidText || "(Yok)"}`;
 
         if (await this.isLiveMode()) {
             try {
-                const sys = `Sen başlangıç seviyesi (A1) İngilizce öğretmenisin. Kullanıcı verilen Türkçe cümleyi çok zor buldu.
-Aynı anlamı veya aynı hedef kelimeyi kullanarak EN FAZLA 4-5 KELİMELİK, çocukların bile kolayca çevirebileceği çok basit bir Türkçe cümle ve İngilizce karşılığını yaz.
-JSON formatında yanıt ver:
-{
-  "turkish": "Çok basit 4-5 kelimelik Türkçe cümle",
-  "targetTerms": ["hedef_kelime"],
-  "hint": "Çok basit ipucu",
-  "grammarTip": "Örn: Sadece Özne + Fiil + Nesne (I + verb + noun)",
-  "starterWords": "İlk 2 kelime...",
-  "referenceEnglish": "4-5 kelimelik basit İngilizce cümle"
-}`;
+                const sys = await this.resolveSystemPrompt("arenaSimplify", {});
                 const prompt = `Zor bulunan cümle: "${currentSentenceObj?.turkish || ""}"
 Hedef kelime(ler): ${targetTerms.join(", ") || (matchedItem?.term || "work")}.
 Lütfen bunu 4-5 kelimelik süper basit A1 seviyesine indir.`;
@@ -540,22 +591,7 @@ Lütfen bunu 4-5 kelimelik süper basit A1 seviyesine indir.`;
     async evaluateTranslation(turkishSentence, userEnglish, targetTerms = [], referenceEnglish = "", scenario = "Günlük Hayat", cefrLevel = "B1") {
         if (await this.isLiveMode()) {
             try {
-                const sys = `Sen sabırlı, sıcakkanlı ve pratik bir İngilizce öğretmenisin. Kullanıcının seviyesi "${cefrLevel}" (CEFR).
-ÇOK ÖNEMLİ KURALLAR (BUNLARA KESİNLİKLE UY):
-1. Büyük/küçük harf hatalarından (ör. sunday / Sunday), noktalama eksikliğinden veya bitişik/ayrı yazım gibi ufak yazım detaylarından (ör. everyday / every day) KESİNLİKLE puan kırma ve bunları hata olarak eleştirme!
-2. "Zaman zarfı, sıfat, edat tümleci" gibi ağır akademik dilbilgisi terimleri KULLANMA. Kısa, samimi ve anlaşılır cümlelerle (en fazla 1-2 cümle) anlat.
-3. Cümlenin anlamı anlaşılıyorsa yüksek puan ver (80-100). Sadece kelimenin kendisi yanlışsa (ör. except yerine expect yazılmışsa) "expect yerine except (hariç) kullanmalısın" diye tek cümlede nazikçe belirt.
-4. "nativeTouch" ve "alternativeVersion" alanlarında KESİNLİKLE resmi, ağır veya uzun cümleler (ör. "I am employed six days a week...") önerme! Kullanıcının seviyesine (${cefrLevel}) uygun, günlük konuşmada gerçekten kullanılan basit, kısa ve samimi bir alternatif ver (ör. "I work every day but Sunday." veya "I don't work on Sundays.").
-
-JSON formatında yanıt ver:
-{
-  "score": 0-100 arası tam sayı,
-  "grammarFeedback": "1. Katman: Kısa, motive edici ve anlaşılır 1-2 cümlelik değerlendirme (ağır terimler yok, küçük harf/noktalama eleştirisi yok)",
-  "correctedSentence": "En basit ve doğal düzeltilmiş hali",
-  "nativeTouch": "2. Katman: Günlük hayatta ana dili İngilizce olan birinin bunu nasıl kısa ve basitçe söyleyeceği (1 cümle)",
-  "alternativeVersion": "3. Katman: Aynı seviyede (${cefrLevel}) çok basit ve akılda kalıcı alternatif bir cümle",
-  "missedTargets": ["yalnızca anlamı tamamen bozan yanlış/eksik hedef kelimeler (varsa)"]
-}`;
+                const sys = await this.resolveSystemPrompt("arenaEvaluate", { cefrLevel });
                 const prompt = `Kullanıcı Seviyesi: ${cefrLevel}
 Senaryo: ${scenario}
 Türkçe Cümle: "${turkishSentence}"
@@ -930,6 +966,248 @@ Lütfen şu mevcut kelimelerden FARKLI olan ${count} yeni ifade üret: ${avoidLi
             throw new Error("Gemini API geçerli bir kelime paketi döndürmedi.");
         }
         return res.items;
+    }
+
+    // 7. Gramer Konusu İçin AI Ek Örnekler & Sık Yapılan Hatalar Üretimi
+    async generateGrammarDeepDive(grammarTopic, cefrLevel = "B1") {
+        if (await this.isLiveMode()) {
+            try {
+                const sys = `Sen anlaşılır ve pratik bir İngilizce öğretmenisin. Kullanıcının seviyesi "${cefrLevel}".
+"${grammarTopic}" gramer konusunu kısa, akılda kalıcı şekilde özetle ve 4 adet günlük hayattan örnek cümle + 2 adet sık yapılan hata uyarısı ver.
+JSON formatında yanıt ver:
+{
+  "summary": "2-3 cümlelik çok net Türkçe özet",
+  "formula": "Kısa yapı formülü (örn: Subject + have/has + V3)",
+  "examples": [
+    { "en": "İngilizce örnek cümle", "tr": "Türkçe çevirisi", "note": "Kısa vurgu notu" }
+  ],
+  "commonMistakes": [
+    { "wrong": "Yanlış örnek", "right": "Doğru örnek", "why": "Nedenini 1 cümlede anlat" }
+  ]
+}`;
+                const prompt = `Konu: ${grammarTopic}\nSeviye: ${cefrLevel}\nLütfen ${cefrLevel} seviyesine uygun 4 yeni örnek ve 2 sık hata üret.`;
+                const res = await this.callGeminiJSON(sys, prompt);
+                if (res && Array.isArray(res.examples) && res.examples.length > 0) {
+                    return { mode: "live", ...res };
+                }
+            } catch (err) {
+                console.warn("AI gramer detay hatası:", err.message);
+            }
+        }
+        return {
+            mode: "demo",
+            summary: `"${grammarTopic}" konusunu günlük hayatta kısa cümlelerle tekrar ederek pekiştirebilirsiniz. Canlı yapay zeka örnekleri için Ayarlar'dan Gemini API Key girebilirsiniz.`,
+            formula: `${grammarTopic} (${cefrLevel})`,
+            examples: [
+                { en: "I practice English for twenty minutes every day.", tr: "Her gün yirmi dakika İngilizce pratik yaparım.", note: "Düzenli alışkanlık" },
+                { en: "She is learning new words with this app.", tr: "Bu uygulama ile yeni kelimeler öğreniyor.", note: "Şu an süren eylem" }
+            ],
+            commonMistakes: [
+                { wrong: "I am work every day.", right: "I work every day.", why: "Geniş zamanda fiil yalın halde kullanılır, 'am' gelmez." }
+            ]
+        };
+    }
+
+    // 8. Paragraf Yazma & Çeviri Pratiği: Türkçe Paragraf Üretimi
+    async generateTurkishParagraph(topic = "Günlük Hayat", cefrLevel = "B1", lengthMode = "short", targetWords = []) {
+        const sentRange = lengthMode === "long" ? "6-7 cümle" : (lengthMode === "medium" ? "4-5 cümle" : "3-4 cümle");
+        const levelRule = this.getLevelComplexityRules(cefrLevel);
+        const wordsList = (targetWords || []).slice(0, 5).map(w => `${w.term} (${w.meanings?.[0]?.tr || ""})`).join(", ");
+
+        if (await this.isLiveMode()) {
+            try {
+                const sys = `Sen İngilizce-Türkçe çeviri koçusun. Kullanıcının seviyesi "${cefrLevel}" (CEFR).
+ZORUNLU SEVİYE KURALI: ${levelRule}
+"${topic}" konusunda, akıcı ve birbiriyle bağlantılı ${sentRange} uzunluğunda doğal bir Türkçe paragraf yaz. Kullanıcı bu paragrafın tamamını İngilizceye çevirecek.
+JSON formatında yanıt ver:
+{
+  "title": "Kısa Türkçe başlık",
+  "turkishParagraph": "Birbirine bağlı akıcı Türkçe paragraf metni",
+  "targetWords": ["hedef_kelime1", "hedef_kelime2"],
+  "keyHints": ["kelime = anlamı", "kalıp = anlamı"],
+  "referenceEnglish": "Bu paragrafın doğal ve ${cefrLevel} seviyesine uygun ideal İngilizce çevirisi"
+}`;
+                const prompt = `Seviye: ${cefrLevel}
+Konu: ${topic}
+Uzunluk: ${sentRange}
+Mümkünse paragrafa doğal biçimde şu kelimelerden birkaçını kat: ${wordsList || "Seviyeye uygun günlük kelimeler"}`;
+                const res = await this.callGeminiJSON(sys, prompt);
+                if (res && res.turkishParagraph && res.referenceEnglish) {
+                    return { mode: "live", ...res };
+                }
+            } catch (err) {
+                console.warn("Paragraf üretim hatası, yerel paragrafa geçiliyor:", err.message);
+            }
+        }
+
+        const fallbacks = {
+            A1: {
+                title: "Sabah Rutinim",
+                turkishParagraph: "Her sabah saat yedide uyanırım. Önce kahve içerim ve biraz yürürüm. Saat dokuzda işime başlarım. Akşamları kitap okurum ve İngilizce çalışırım.",
+                targetWords: ["wake up", "drink", "work", "study"],
+                keyHints: ["wake up = uyanmak", "first = önce", "walk = yürümek", "in the evenings = akşamları"],
+                referenceEnglish: "I wake up at seven every morning. First, I drink coffee and walk a little. I start my work at nine. In the evenings, I read a book and study English."
+            },
+            A2: {
+                title: "Hafta Sonu Planı",
+                turkishParagraph: "Geçen hafta sonu arkadaşlarımla yeni bir kafeye gittik. Hava biraz soğuktu ama yürümek çok keyifliydi. Kahvelerimizi içerken yeni projelerimiz hakkında konuştuk. Eve döndüğümde kendimi çok mutlu hissettim.",
+                targetWords: ["last weekend", "enjoyable", "project", "return"],
+                keyHints: ["last weekend = geçen hafta sonu", "while drinking = içerken", "talk about = hakkında konuşmak"],
+                referenceEnglish: "Last weekend, I went to a new cafe with my friends. The weather was a bit cold, but walking was very enjoyable. While drinking our coffee, we talked about our new projects. When I returned home, I felt very happy."
+            },
+            B1: {
+                title: "Yeni Bir Alışkanlık Kazanmak",
+                turkishParagraph: "Her gün düzenli pratik yapmak yeni bir dil öğrenmenin en etkili yoludur. Başlangıçta kısa cümleler kurmak bile zor gelebilir, ancak zamanla kendinize olan güveniniz artar. Hata yapmaktan korkmadan yazmaya devam ederseniz, birkaç ay içinde büyük bir fark görürsünüz.",
+                targetWords: ["regular", "effective", "confidence", "difference"],
+                keyHints: ["regular practice = düzenli pratik", "at first = başlangıçta", "without being afraid = korkmadan"],
+                referenceEnglish: "Practicing regularly every day is the most effective way to learn a new language. At first, even making short sentences can feel difficult, but your confidence grows over time. If you keep writing without being afraid of making mistakes, you will see a big difference within a few months."
+            }
+        };
+        const chosen = fallbacks[cefrLevel] || fallbacks.B1;
+        return { mode: "demo", ...chosen };
+    }
+
+    // 9. Paragraf Çevirisi Değerlendirme (AI Kontrol)
+    async evaluateParagraphTranslation(turkishParagraph, userEnglish, cefrLevel = "B1", referenceEnglish = "") {
+        if (await this.isLiveMode()) {
+            try {
+                const sys = `Sen sabırlı, motive edici ve pratik bir İngilizce öğretmenisin. Kullanıcının seviyesi "${cefrLevel}".
+Kullanıcı verilen Türkçe paragrafı İngilizceye çevirdi. Büyük/küçük harf veya ufak noktalama hatalarından puan kırma; anlam bütünlüğüne, akıcılığa ve doğru kelime seçimine odaklan.
+JSON formatında yanıt ver:
+{
+  "score": 0-100 arası tam sayı,
+  "overallFeedback": "Kısa, motive edici genel değerlendirme (2-3 cümle, sade Türkçe)",
+  "sentenceNotes": [
+    { "userPart": "Kullanıcının yazdığı cümle/kısım", "betterPart": "Daha doğal veya doğru hali", "reason": "1 cümlelik basit açıklama" }
+  ],
+  "idealParagraph": "Paragrafın ${cefrLevel} seviyesine uygun en doğal ve akıcı İngilizce hali"
+}`;
+                const prompt = `Seviye: ${cefrLevel}
+Türkçe Paragraf:
+"${turkishParagraph}"
+
+Referans Örnek:
+"${referenceEnglish}"
+
+Kullanıcının İngilizce Çevirisi:
+"${userEnglish}"`;
+                const res = await this.callGeminiJSON(sys, prompt);
+                if (res && typeof res.score === "number") {
+                    return { mode: "live", ...res };
+                }
+            } catch (err) {
+                console.warn("Paragraf değerlendirme hatası:", err.message);
+            }
+        }
+
+        const userWords = (userEnglish || "").trim().split(/\s+/).filter(Boolean).length;
+        const refWords = (referenceEnglish || "").trim().split(/\s+/).filter(Boolean).length || 20;
+        const ratio = Math.min(1, userWords / Math.max(8, refWords * 0.7));
+        const score = Math.max(45, Math.min(92, Math.round(55 + ratio * 35)));
+        return {
+            mode: "demo",
+            score,
+            overallFeedback: userWords < 8
+                ? "Paragrafın tamamını çevirmeye çalışın; şu an çok kısa görünüyor."
+                : "Güzel bir deneme! Aşağıdaki ideal İngilizce versiyonla kendi cümlelerinizi karşılaştırarak akıcılığı görebilirsiniz. Detaylı cümle analizi için Gemini API Key bağlayabilirsiniz.",
+            sentenceNotes: [],
+            idealParagraph: referenceEnglish
+        };
+    }
+
+    // 10. İnteraktif İngilizce Hikaye Üretimi (Her Cümlenin Anlık Türkçe Çevirisi Hazır)
+    async generateInteractiveStory(topic = "Günlük Hayat", cefrLevel = "B1", lengthMode = "medium", targetWords = []) {
+        const sentCount = lengthMode === "long" ? 13 : (lengthMode === "short" ? 7 : 10);
+        const levelRule = this.getLevelComplexityRules(cefrLevel);
+        const wordsList = (targetWords || []).slice(0, 6).map(w => w.term).join(", ");
+
+        if (await this.isLiveMode()) {
+            try {
+                const sys = `Sen yaratıcı bir İngilizce hikaye yazarısın. Kullanıcının seviyesi "${cefrLevel}" (CEFR).
+ZORUNLU SEVİYE KURALI: ${levelRule}
+"${topic}" temasında, keyifli ve akıcı, tam ${sentCount} cümleden oluşan kısa bir İngilizce hikaye yaz.
+Her bir cümleyi ayrı nesne olarak ("en" ve doğal Türkçe çevirisi "tr") ver.
+JSON formatında yanıt ver:
+{
+  "title": "İngilizce hikaye başlığı",
+  "titleTr": "Başlığın Türkçe çevirisi",
+  "usedWords": ["hikayede_gecen_hedef_kelimeler"],
+  "sentences": [
+    { "en": "First English sentence.", "tr": "İlk cümlenin doğal Türkçe çevirisi." }
+  ]
+}`;
+                const prompt = `Seviye: ${cefrLevel}
+Tür / Konu: ${topic}
+Cümle Sayısı: ${sentCount}
+Hikayeye doğal şekilde şu kelimelerden birkaçını yerleştir: ${wordsList || "Seviyeye uygun günlük kelimeler"}`;
+                const res = await this.callGeminiJSON(sys, prompt);
+                if (res && Array.isArray(res.sentences) && res.sentences.length > 0) {
+                    return { mode: "live", ...res };
+                }
+            } catch (err) {
+                console.warn("Hikaye üretim hatası, yerel hikayeye geçiliyor:", err.message);
+            }
+        }
+
+        const localStories = {
+            A1: {
+                title: "A Quiet Morning in Istanbul",
+                titleTr: "İstanbul'da Sakin Bir Sabah",
+                usedWords: ["morning", "coffee", "friend", "walk"],
+                sentences: [
+                    { en: "Ali wakes up early on Sunday morning.", tr: "Ali Pazar sabahı erken uyanır." },
+                    { en: "The sun is bright and the street is quiet.", tr: "Güneş parlaktır ve sokak sakindir." },
+                    { en: "He makes a cup of hot coffee in the kitchen.", tr: "Mutfakta bir fincan sıcak kahve yapar." },
+                    { en: "Then he calls his close friend Emre.", tr: "Sonra yakın arkadaşı Emre'yi arar." },
+                    { en: "They decide to walk near the sea together.", tr: "Birlikte deniz kenarında yürümeye karar verirler." },
+                    { en: "They talk about books, music, and travel plans.", tr: "Kitaplar, müzik ve seyahat planları hakkında konuşurlar." },
+                    { en: "Ali smiles because simple days bring real happiness.", tr: "Ali gülümser çünkü basit günler gerçek mutluluk getirir." }
+                ]
+            },
+            B1: {
+                title: "The Lost Notebook on the Train",
+                titleTr: "Trendeki Kayıp Defter",
+                usedWords: ["discover", "notice", "decide", "message"],
+                sentences: [
+                    { en: "Every evening, Deniz took the same commuter train back home from work.", tr: "Deniz her akşam işten eve dönmek için aynı banliyö trenine binerdi." },
+                    { en: "One rainy Tuesday, she noticed a small leather notebook left on the empty seat beside her.", tr: "Yağmurlu bir Salı günü, yanındaki boş koltukta unutulmuş küçük deri bir defter fark etti." },
+                    { en: "She hesitated for a moment, then decided to open the first page to look for a name.", tr: "Bir an tereddüt etti, sonra bir isim bulmak için ilk sayfayı açmaya karar verdi." },
+                    { en: "Inside, there were careful sketches of old buildings and a phone number written in blue ink.", tr: "İçinde eski binaların özenli çizimleri ve mavi mürekkeple yazılmış bir telefon numarası vardı." },
+                    { en: "Deniz immediately sent a polite message explaining where she had found the notebook.", tr: "Deniz hemen defteri nerede bulduğunu açıklayan nazik bir mesaj gönderdi." },
+                    { en: "Ten minutes later, her phone rang with a relieved voice thanking her repeatedly.", tr: "On dakika sonra telefonu çaldı ve rahatlamış bir ses ona defalarca teşekkür etti." },
+                    { en: "They agreed to meet at the central station cafe the following morning.", tr: "Ertesi sabah merkez istasyon kafesinde buluşmak üzere anlaştılar." },
+                    { en: "When Deniz handed back the notebook, the artist offered to draw a quick portrait of her.", tr: "Deniz defteri geri verdiğinde, sanatçı onun hızlı bir portresini çizmeyi teklif etti." },
+                    { en: "What started as an ordinary rainy evening turned into an unexpected friendship.", tr: "Sıradan yağmurlu bir akşam olarak başlayan olay, beklenmedik bir arkadaşlığa dönüştü." }
+                ]
+            }
+        };
+        const picked = (cefrLevel === "A1" || cefrLevel === "A2") ? localStories.A1 : localStories.B1;
+        return { mode: "demo", ...picked };
+    }
+
+    // 11. Hikaye Okurken Tıklanan Tek Kelimenin Bağlam İçi Türkçe Çevirisi
+    async translateWordInContext(word, sentence = "") {
+        const cleanWord = (word || "").replace(/[^a-zA-Z'-]/g, "").trim();
+        if (!cleanWord) return null;
+
+        if (await this.isLiveMode()) {
+            try {
+                const sys = `Sen hızlı bir İngilizce-Türkçe sözlüksün. Verilen kelimenin o cümledeki tam Türkçe anlamını ve sözcük türünü çok kısa JSON olarak döndür:
+{ "word": "kelime", "tr": "cümledeki net Türkçe anlamı", "pos": "verb / noun / adj...", "note": "varsa 1 kısa ek anlam" }`;
+                const prompt = `Kelime: "${cleanWord}"\nCümle: "${sentence}"`;
+                const res = await this.callGeminiJSON(sys, prompt);
+                if (res && res.tr) return { mode: "live", ...res };
+            } catch (_) { }
+        }
+
+        const fallback = await this.fetchRealDictionaryFallback(cleanWord);
+        return {
+            mode: "demo",
+            word: cleanWord,
+            tr: fallback?.meanings?.[0]?.tr || "Çeviri bulunamadı",
+            pos: fallback?.pos || "word",
+            note: fallback?.meanings?.[1]?.tr || ""
+        };
     }
 }
 
