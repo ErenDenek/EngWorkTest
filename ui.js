@@ -317,6 +317,7 @@ class UIController {
                 if (targetId === "sentence-practice-view") await this.renderSentencePracticeSetup();
                 if (targetId === "vocab-test-view") await this.renderVocabTestSetup();
                 if (targetId === "pronunciation-view") await this.renderPronunciationSetup();
+                if (targetId === "listening-practice-view") await this.renderListeningPracticeSetup();
                 if (targetId === "grammar-guide-view") await this.renderGrammarGuide();
                 if (targetId === "paragraph-practice-view") await this.renderParagraphPracticeSetup();
                 if (targetId === "story-reader-view") await this.renderStoryReaderSetup();
@@ -3845,7 +3846,7 @@ class UIController {
             categoryMode: savedVc.categoryMode || "all", // 'all' | 'word' | 'phrasal' | 'connector'
             cefrModes: initialCefrModes, // ['ALL'] veya ['A1', 'A2', ...] çoklu seçim
             questionTypeMode: savedVc.questionTypeMode || "mixed", // 'mixed' | 'write_only' | 'mc_only'
-            questionCount: savedVc.questionCount || 10 // 10 | 20 | 30
+            questionCount: savedVc.questionCount !== undefined ? savedVc.questionCount : 10 // 10 | 20 | 30 | 0 (Sonsuz)
         };
 
         const drawTestSetup = () => {
@@ -3920,6 +3921,7 @@ class UIController {
                             <button type="button" class="scenario-pill ${testConfig.questionCount === 10 ? "active" : ""}" data-val="10">10 Soru</button>
                             <button type="button" class="scenario-pill ${testConfig.questionCount === 20 ? "active" : ""}" data-val="20">20 Soru</button>
                             <button type="button" class="scenario-pill ${testConfig.questionCount === 30 ? "active" : ""}" data-val="30">30 Soru</button>
+                            <button type="button" class="scenario-pill ${testConfig.questionCount === 0 ? "active" : ""}" data-val="0">∞ Sonsuz Mod</button>
                         </div>
                     </div>
 
@@ -4019,15 +4021,21 @@ class UIController {
             return;
         }
 
-        const selectedItems = (testConfig.poolMode === "mistakes" ? pool : shuffle(pool)).slice(0, testConfig.questionCount);
+        const isInfinite = testConfig.questionCount === 0;
+        const batchSize = isInfinite ? Math.min(25, pool.length) : testConfig.questionCount;
         const catFilter = testConfig.categoryMode === "word" ? "word" : (testConfig.categoryMode === "all" ? "all" : "phrase");
-        const questions = selectedItems.map((item, idx) =>
-            this.buildVocabQuizQuestion(item, idx, allVocab, catFilter, testConfig.questionTypeMode || "mixed")
-        );
+        const buildBatch = () => {
+            const selectedItems = (testConfig.poolMode === "mistakes" ? pool : shuffle(pool)).slice(0, batchSize);
+            return selectedItems.map((item, idx) =>
+                this.buildVocabQuizQuestion(item, idx, allVocab, catFilter, testConfig.questionTypeMode || "mixed")
+            );
+        };
+        let questions = buildBatch();
 
         this.setMobileFocusMode(true);
 
         let qIdx = 0;
+        let totalSolved = 0;
         let correctTotal = 0;
         let answered = false;
 
@@ -4036,12 +4044,27 @@ class UIController {
             answered = false;
             let stepAdvanced = false;
             const isMC = q.type !== "WRITE_EN";
-            const progressPct = Math.round(((qIdx + 1) / questions.length) * 100);
+            const progressPct = isInfinite ? 100 : Math.round(((qIdx + 1) / questions.length) * 100);
 
             const advanceStep = async () => {
                 if (stepAdvanced) return;
                 stepAdvanced = true;
                 this.clearActiveQuizListeners();
+                totalSolved++;
+                if (isInfinite) {
+                    if (totalSolved % 5 === 0) {
+                        await window.dbManager.logDailyActivity(10, 0, null);
+                        await this.updateHUD();
+                    }
+                    if (qIdx < questions.length - 1) {
+                        qIdx++;
+                    } else {
+                        questions = buildBatch();
+                        qIdx = 0;
+                    }
+                    renderQ();
+                    return;
+                }
                 if (qIdx < questions.length - 1) {
                     qIdx++;
                     renderQ();
@@ -4062,7 +4085,7 @@ class UIController {
                             <div class="quiz-progress-track">
                                 <div class="quiz-progress-fill" style="width:${progressPct}%"></div>
                             </div>
-                            <span class="focus-quiz-counter">${qIdx + 1} / ${questions.length}</span>
+                            <span class="focus-quiz-counter">${isInfinite ? `∞ Soru #${totalSolved + 1} (✓${correctTotal})` : `${qIdx + 1} / ${questions.length}`}</span>
                         </div>
                         <button type="button" class="btn btn-warning btn-sm focus-master-btn" id="btn-custom-quiz-master" title="Bu kelimede ustalaştım — bir daha testlerde gösterme">👑 Ustalaş</button>
                         <span class="tag-badge tag-cefr focus-quiz-type-pill">${q.type === "WRITE_EN" ? "⌨️ Yaz" : (q.type === "EN_TO_TR" ? "🇬🇧➔🇹🇷" : "🇹🇷➔🇬🇧")}</span>
@@ -4072,8 +4095,8 @@ class UIController {
 
                     ${!isMC ? `
                     <div class="form-actions" style="justify-content:flex-end;">
-                        ${qIdx < questions.length - 1
-                        ? `<button class="btn btn-primary" id="btn-custom-quiz-next" disabled>Sonraki Soru (${qIdx + 2}/${questions.length}) ➔</button>`
+                        ${(isInfinite || qIdx < questions.length - 1)
+                        ? `<button class="btn btn-primary" id="btn-custom-quiz-next" disabled>Sonraki Soru ➔</button>`
                         : `<button class="btn btn-accent" id="btn-custom-quiz-finish" disabled>🏁 Testi Bitir</button>`}
                     </div>` : ""}
                 </div>
@@ -4142,13 +4165,21 @@ class UIController {
         const b = norm(targetRaw);
         if (!a || !b) return 0;
         if (a === b) return 100;
-        // Eğer kullanıcı kelimenin içinde geçtiği kısa bir şey söylediyse tam eşleşme ver
-        const aWords = a.split(" ");
-        const bWords = b.split(" ");
-        if (bWords.length === 1 && aWords.includes(b)) return 100;
-        if (a.includes(b)) return 96;
 
-        // Levenshtein mesafesi ile benzerlik yüzdesi
+        const aWords = a.split(" ").filter(Boolean);
+        const bWords = b.split(" ").filter(Boolean);
+
+        // Tek kelimelik hedefte yalnızca tam kelime olarak geçiyorsa (ve kullanıcı max 2 kelime söylediyse) kabul et
+        if (bWords.length === 1 && aWords.length <= 2 && aWords.includes(b)) {
+            return 100;
+        }
+
+        // Kısa 1-3 harfli kelimelerde (in, at, on, run, cat vb.) yanlış kelimelerin geçmesini önlemek için tam eşleşme zorunlu
+        if (b.length <= 3) {
+            return 0;
+        }
+
+        // Levenshtein mesafesi ile tam metin benzerlik yüzdesi (alt-dize hilesi yok)
         const m = a.length;
         const n = b.length;
         const dp = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
@@ -4447,6 +4478,10 @@ class UIController {
 
                 heardBox.innerHTML = `🗣️ Duyulan: <strong>"${primaryTranscript}"</strong>`;
 
+                // Yalnızca kesinleşmiş (isFinal) konuşmayı değerlendir ki yarım/yanlış tahminler geçmesin
+                if (!last.isFinal) return;
+                lastProcessedResultIndex = rIdx;
+
                 let bestScore = 0;
                 let bestText = primaryTranscript;
                 for (const alt of alternatives) {
@@ -4457,9 +4492,7 @@ class UIController {
                     }
                 }
 
-                // Tam eşleşme (100%) anlık gelirse bile beklemeden onayla; değilse isFinal bekle
-                if (bestScore >= 96 || (last.isFinal && bestScore >= 85)) {
-                    lastProcessedResultIndex = rIdx;
+                if (bestScore >= 88) {
                     passedCount++;
                     ignoreUntil = Date.now() + 950;
                     fbArea.innerHTML = `
@@ -4467,21 +4500,18 @@ class UIController {
                             ✅ <strong>Harika Telaffuz! (%${bestScore})</strong> — "${bestText}" doğru algılandı! Sonraki kelimeye geçiliyor...
                         </div>`;
                     this._quizAutoAdvanceTimer = setTimeout(() => advance(), 850);
-                } else if (last.isFinal) {
-                    lastProcessedResultIndex = rIdx;
-                    if (bestScore >= 65) {
-                        fbArea.innerHTML = `
-                            <div class="feedback-banner" style="background:rgba(245,158,11,0.2);color:#fbbf24;">
-                                🟡 <strong>Çok Yaklaştın! (%${bestScore})</strong> — Duyulan: <code>${bestText}</code> • Hedef: <code>${item.term}</code><br>
-                                <small>Tekrar söyleyebilir veya istersen "Geç" butonuna basabilirsin.</small>
-                            </div>`;
-                    } else {
-                        fbArea.innerHTML = `
-                            <div class="feedback-banner" style="background:rgba(239,68,68,0.2);color:#f87171;">
-                                ❌ <strong>Eşleşmedi (%${bestScore})</strong> — Duyulan: <code>${bestText}</code> • Hedef: <code>${item.term}</code><br>
-                                <small>Tekrar söyleyin veya isterseniz 🐢 Yavaş Dinle ile telaffuzunu kontrol edin.</small>
-                            </div>`;
-                    }
+                } else if (bestScore >= 65) {
+                    fbArea.innerHTML = `
+                        <div class="feedback-banner" style="background:rgba(245,158,11,0.2);color:#fbbf24;">
+                            🟡 <strong>Çok Yaklaştın! (%${bestScore})</strong> — Duyulan: <code>${bestText}</code> • Hedef: <code>${item.term}</code><br>
+                            <small>Tekrar söyleyebilir veya istersen "Geç" butonuna basabilirsin.</small>
+                        </div>`;
+                } else {
+                    fbArea.innerHTML = `
+                        <div class="feedback-banner" style="background:rgba(239,68,68,0.2);color:#f87171;">
+                            ❌ <strong>Eşleşmedi (%${bestScore})</strong> — Duyulan: <code>${bestText}</code> • Hedef: <code>${item.term}</code><br>
+                            <small>Tekrar söyleyin veya isterseniz 🐢 Yavaş Dinle ile telaffuzunu kontrol edin.</small>
+                        </div>`;
                 }
             };
 
@@ -5427,6 +5457,318 @@ class UIController {
             this.showToast("📖 Hikaye okuması tamamlandı! (+25 XP)");
             this.renderStoryReaderSetup();
         });
+    }
+
+    // =========================================================================
+    // 6.G DİNLEME PRATİĞİ (KELİME VEYA CÜMLE DİNLE & YAZ)
+    // =========================================================================
+    async renderListeningPracticeSetup() {
+        this.clearActiveQuizListeners();
+        this.setMobileFocusMode(false);
+        const container = document.getElementById("listening-practice-container");
+        if (!container) return;
+
+        const allVocab = await window.dbManager.getAll("vocabulary");
+        const profile = await window.dbManager.get("settings", "profile");
+
+        const cfg = {
+            mode: "word", // 'word' | 'sentence'
+            poolMode: "learning", // 'learning' | 'all' | 'mistakes'
+            cefrLevel: profile?.cefrLevel || "ALL", // 'ALL' | 'A1' | 'A2' | 'B1' | 'B2' | 'C1'
+            count: 10 // 10 | 20 | 0 (Sonsuz)
+        };
+
+        const learningCnt = allVocab.filter(v => v.status === "learning" || v.status === "review").length;
+        const activeCnt = allVocab.filter(v => v.status !== "mastered").length;
+        const mistakeCnt = allVocab.filter(v => (v.mistakeCount || 0) > 0 && v.status !== "mastered").length;
+
+        const draw = () => {
+            container.innerHTML = `
+                <div class="glass-panel practice-setup-card">
+                    <span class="quest-day-tag">KULAK &amp; İMLA EĞİTİMİ</span>
+                    <h2>🎧 Dinleme Pratiği (Dinle &amp; Yaz)</h2>
+                    <p class="text-muted">Önce İngilizce kelimeyi veya cümleyi metni görmeden dinleyin, ardından duyduğunuzu İngilizce olarak yazın. Doğru yazdığınızda otomatik olarak sonrakine geçer.</p>
+
+                    <div class="setup-section-block">
+                        <h4>1. Ne Dinlemek İstersiniz?</h4>
+                        <div class="setup-choice-grid" data-lgrp="mode">
+                            <button type="button" class="setup-choice-tile ${cfg.mode === "word" ? "active" : ""}" data-val="word">
+                                <strong><span>📘 Kelime Dinleme</span></strong>
+                                <small>İngilizce kelimeleri ve kalıpları dinleyip doğru yazılışını yazın</small>
+                            </button>
+                            <button type="button" class="setup-choice-tile ${cfg.mode === "sentence" ? "active" : ""}" data-val="sentence">
+                                <strong><span>✍️ Cümle Dinleme</span></strong>
+                                <small>Kısa ve doğal İngilizce cümleleri dinleyip duyduğunuzu yazın</small>
+                            </button>
+                        </div>
+                    </div>
+
+                    <div class="setup-section-block">
+                        <h4>2. Kelime / İçerik Havuzu</h4>
+                        <div class="scenario-pills" data-lgrp="poolMode">
+                            <button type="button" class="scenario-pill ${cfg.poolMode === "learning" ? "active" : ""}" data-val="learning">🌱 Öğreniliyor / Tekrar (${learningCnt})</button>
+                            <button type="button" class="scenario-pill ${cfg.poolMode === "all" ? "active" : ""}" data-val="all">🎲 Tüm Aktif Havuz (${activeCnt})</button>
+                            <button type="button" class="scenario-pill ${cfg.poolMode === "mistakes" ? "active" : ""}" data-val="mistakes">⚠️ Hata Yapılanlar (${mistakeCnt})</button>
+                        </div>
+                    </div>
+
+                    <div class="setup-section-block">
+                        <h4>3. Seviye (CEFR)</h4>
+                        <div class="scenario-pills" data-lgrp="cefrLevel">
+                            ${["ALL", "A1", "A2", "B1", "B2", "C1"].map(l => `
+                                <button type="button" class="scenario-pill ${cfg.cefrLevel === l ? "active" : ""}" data-val="${l}">
+                                    ${l === "ALL" ? "🔀 Tüm Seviyeler" : l}
+                                </button>
+                            `).join("")}
+                        </div>
+                    </div>
+
+                    <div class="setup-section-block">
+                        <h4>4. Soru Sayısı</h4>
+                        <div class="scenario-pills" data-lgrp="count">
+                            <button type="button" class="scenario-pill ${cfg.count === 10 ? "active" : ""}" data-val="10">10 Soru</button>
+                            <button type="button" class="scenario-pill ${cfg.count === 20 ? "active" : ""}" data-val="20">20 Soru</button>
+                            <button type="button" class="scenario-pill ${cfg.count === 0 ? "active" : ""}" data-val="0">∞ Sonsuz Mod</button>
+                        </div>
+                    </div>
+
+                    <div class="form-actions" style="justify-content:flex-end;margin-top:1.5rem;">
+                        <button type="button" class="btn btn-primary" id="btn-launch-listening-practice">🎧 Dinleme Pratiğini Başlat ➔</button>
+                    </div>
+                </div>
+            `;
+
+            container.querySelectorAll("[data-lgrp] [data-val]").forEach(btn => {
+                btn.addEventListener("click", () => {
+                    const grp = btn.closest("[data-lgrp]").getAttribute("data-lgrp");
+                    let val = btn.getAttribute("data-val");
+                    if (grp === "count") val = parseInt(val, 10);
+                    cfg[grp] = val;
+                    draw();
+                });
+            });
+
+            document.getElementById("btn-launch-listening-practice")?.addEventListener("click", () => {
+                this.startListeningPracticeSession(cfg);
+            });
+        };
+
+        draw();
+    }
+
+    async startListeningPracticeSession(cfg) {
+        const container = document.getElementById("listening-practice-container");
+        const allVocab = await window.dbManager.getAll("vocabulary");
+        const shuffle = (a) => [...a].sort(() => Math.random() - 0.5);
+
+        let pool = allVocab.filter(v => v.status !== "mastered");
+        if (cfg.poolMode === "learning") {
+            const l = pool.filter(v => v.status === "learning" || v.status === "review");
+            if (l.length > 0) pool = l;
+        } else if (cfg.poolMode === "mistakes") {
+            const m = pool.filter(v => (v.mistakeCount || 0) > 0);
+            if (m.length > 0) pool = m;
+        }
+        if (cfg.cefrLevel !== "ALL") {
+            const byLvl = pool.filter(v => v.cefr === cfg.cefrLevel);
+            if (byLvl.length > 0) pool = byLvl;
+        }
+
+        // Kelime veya Cümle aday havuzu oluştur
+        let entries = [];
+        if (cfg.mode === "word") {
+            entries = pool.map(v => ({
+                en: v.term,
+                tr: v.meanings?.[0]?.tr || "",
+                cefr: v.cefr || "B1",
+                meta: v.partOfSpeech || "word"
+            }));
+        } else {
+            for (const v of pool) {
+                for (const m of (v.meanings || [])) {
+                    if (m.example && m.example.trim().split(/\s+/).length >= 3 && !m.example.includes("Example sentence with")) {
+                        entries.push({
+                            en: m.example.trim(),
+                            tr: m.exampleTr || m.tr || "",
+                            cefr: v.cefr || "B1",
+                            meta: `Hedef: ${v.term}`
+                        });
+                    }
+                }
+            }
+            if (entries.length < 5 && window.geminiService?.getSimpleA1A2Pool) {
+                const extra = window.geminiService.getSimpleA1A2Pool("Günlük Hayat", cfg.cefrLevel === "ALL" ? "A2" : cfg.cefrLevel);
+                for (const s of extra) {
+                    if (s.referenceEnglish) {
+                        entries.push({ en: s.referenceEnglish, tr: s.turkish || "", cefr: cfg.cefrLevel === "ALL" ? "A2" : cfg.cefrLevel, meta: "Günlük Cümle" });
+                    }
+                }
+            }
+        }
+
+        if (entries.length === 0) {
+            this.showToast("⚠️ Seçtiğiniz filtrede dinleme içeriği bulunamadı. Lütfen başka bir seviye/havuz seçin.");
+            return;
+        }
+
+        const isInfinite = cfg.count === 0;
+        const buildBatch = () => shuffle(entries).slice(0, isInfinite ? Math.min(25, entries.length) : cfg.count);
+        let items = buildBatch();
+
+        this.setMobileFocusMode(true);
+        let idx = 0;
+        let totalSolved = 0;
+        let correctCount = 0;
+
+        const normText = (s) => (s || "")
+            .toLowerCase()
+            .replace(/[^a-z0-9'\s]/g, " ")
+            .replace(/\s+/g, " ")
+            .trim();
+
+        const renderStep = () => {
+            this.clearActiveQuizListeners();
+            const item = items[idx];
+            const progressPct = isInfinite ? 100 : Math.round(((idx + 1) / items.length) * 100);
+            let stepDone = false;
+            let revealed = false;
+
+            const advance = async () => {
+                if (stepDone) return;
+                stepDone = true;
+                this.clearActiveQuizListeners();
+                totalSolved++;
+                if (isInfinite) {
+                    if (totalSolved % 5 === 0) {
+                        await window.dbManager.logDailyActivity(10, 0, null);
+                        await this.updateHUD();
+                    }
+                    if (idx < items.length - 1) {
+                        idx++;
+                    } else {
+                        items = buildBatch();
+                        idx = 0;
+                    }
+                    renderStep();
+                    return;
+                }
+                if (idx < items.length - 1) {
+                    idx++;
+                    renderStep();
+                } else {
+                    await window.dbManager.logDailyActivity(35, 0, null);
+                    await this.updateHUD();
+                    this.launchConfetti();
+                    this.showToast(`🎉 Dinleme pratiği tamamlandı! (${correctCount}/${items.length} doğru • +35 XP)`);
+                    this.renderListeningPracticeSetup();
+                }
+            };
+
+            container.innerHTML = `
+                <div class="glass-panel practice-setup-card focus-quiz-card">
+                    <div class="focus-quiz-topbar">
+                        <button type="button" class="btn btn-secondary btn-sm focus-back-btn" id="btn-listen-exit">← Çık</button>
+                        <div class="focus-quiz-progress-wrap">
+                            <div class="quiz-progress-track">
+                                <div class="quiz-progress-fill" style="width:${progressPct}%"></div>
+                            </div>
+                            <span class="focus-quiz-counter">${isInfinite ? `∞ Soru #${totalSolved + 1} (✓${correctCount})` : `${idx + 1} / ${items.length}`}</span>
+                        </div>
+                        <span class="tag-badge tag-cefr">${item.cefr}</span>
+                        <button type="button" class="btn btn-secondary btn-sm" id="btn-listen-skip">Geç ⏭️</button>
+                    </div>
+
+                    <div class="quiz-container-box pron-stage-box">
+                        <small class="text-muted">${cfg.mode === "word" ? "İngilizce kelimeyi dinleyin ve aşağıya yazın:" : "İngilizce cümleyi dinleyin ve duyduğunuzu aşağıya yazın:"}</small>
+
+                        <div class="pron-listen-row" style="margin:1.25rem 0;">
+                            <button type="button" class="btn btn-primary" id="btn-listen-play-normal">🔊 Tekrar Dinle</button>
+                            <button type="button" class="btn btn-secondary" id="btn-listen-play-slow">🐢 Yavaş Dinle (0.65x)</button>
+                            <button type="button" class="btn btn-warning btn-sm" id="btn-listen-reveal">👁️ ${cfg.mode === "word" ? "Kelimeyi Göster" : "Cümleyi Göster"}</button>
+                        </div>
+
+                        <div id="listen-reveal-box" class="hint-reveal-box" style="display:none;text-align:left;max-width:600px;margin:0 auto 1rem;"></div>
+
+                        <div class="form-group" style="max-width:600px;margin:0.5rem auto 0;text-align:left;">
+                            <div class="input-with-btn">
+                                <input type="text" id="listen-user-input" class="form-input" autocomplete="off" spellcheck="false"
+                                    placeholder="Duyduğunuz İngilizce metni yazın (Enter ile kontrol et)..." />
+                                <button type="button" class="btn btn-primary" id="btn-listen-check">✅ Kontrol Et</button>
+                            </div>
+                        </div>
+
+                        <div id="listen-feedback-area" style="max-width:600px;margin:0.85rem auto 0;text-align:left;"></div>
+                    </div>
+                </div>
+            `;
+
+            const inputEl = document.getElementById("listen-user-input");
+            const revealBox = document.getElementById("listen-reveal-box");
+            const fbArea = document.getElementById("listen-feedback-area");
+
+            setTimeout(() => inputEl && inputEl.focus(), 50);
+            this.speakEnglish(item.en, { force: true, delayMs: 220, rate: 0.88 });
+
+            document.getElementById("btn-listen-exit")?.addEventListener("click", () => this.renderListeningPracticeSetup());
+            document.getElementById("btn-listen-skip")?.addEventListener("click", () => advance());
+            document.getElementById("btn-listen-play-normal")?.addEventListener("click", () => {
+                this.speakEnglish(item.en, { force: true, delayMs: 80, rate: 0.88 });
+                inputEl?.focus();
+            });
+            document.getElementById("btn-listen-play-slow")?.addEventListener("click", () => {
+                this.speakEnglish(item.en, { force: true, delayMs: 80, rate: 0.65 });
+                inputEl?.focus();
+            });
+            document.getElementById("btn-listen-reveal")?.addEventListener("click", () => {
+                revealed = true;
+                revealBox.style.display = "block";
+                revealBox.innerHTML = `
+                    <div><strong>👁️ İngilizce:</strong> <code style="font-size:1rem;">${item.en}</code></div>
+                    ${item.tr ? `<div class="text-muted" style="margin-top:0.2rem;">🇹🇷 ${item.tr}</div>` : ""}
+                    <small class="text-muted">Pekiştirmek için aşağıya yazıp Enter'a basabilir veya Geç'e tıklayabilirsiniz.</small>
+                `;
+                inputEl?.focus();
+            });
+
+            const checkAnswer = () => {
+                if (stepDone) return;
+                const typed = normText(inputEl.value);
+                const expected = normText(item.en);
+                if (!typed) {
+                    this.showToast("⚠️ Lütfen duyduğunuzu yazın.");
+                    return;
+                }
+                const sim = this.computePronunciationSimilarity(typed, expected);
+                const isOk = typed === expected || (cfg.mode === "sentence" && sim >= 92);
+
+                if (isOk) {
+                    if (!revealed) correctCount++;
+                    inputEl.disabled = true;
+                    inputEl.style.borderColor = "var(--accent-primary)";
+                    fbArea.innerHTML = `
+                        <div class="feedback-banner" style="background:rgba(16,185,129,0.2);color:#34d399;">
+                            ✅ <strong>Harika! Doğru Yazdın!</strong> <code>${item.en}</code>
+                            ${item.tr ? `<br><small style="opacity:0.9;">🇹🇷 ${item.tr}</small>` : ""}
+                        </div>`;
+                    this._quizAutoAdvanceTimer = setTimeout(() => advance(), 850);
+                } else {
+                    fbArea.innerHTML = `
+                        <div class="feedback-banner" style="background:rgba(239,68,68,0.18);color:#f87171;">
+                            ❌ Tam eşleşmedi (%${sim} benzerlik). <strong>🐢 Yavaş Dinle</strong> ile tekrar dinleyin veya <strong>👁️ Göster</strong> butonunu kullanın.
+                        </div>`;
+                }
+            };
+
+            document.getElementById("btn-listen-check")?.addEventListener("click", checkAnswer);
+            inputEl?.addEventListener("keydown", (e) => {
+                if (e.key === "Enter") {
+                    e.preventDefault();
+                    checkAnswer();
+                }
+            });
+        };
+
+        renderStep();
     }
 
     // =========================================================================
