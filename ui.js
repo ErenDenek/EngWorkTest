@@ -2580,11 +2580,11 @@ class UIController {
         setTxt("stat-completed-days-sub", `${profile?.completedDaysCount || 0} harita günü tamamlandı`);
 
         // 4. Son 14 Günlük Çalışma Trend Grafiği (Tümü + Kelime / Cümle / Dinleme / Okunan Cümle / Telaffuz / Paragraf / XP)
-        const totListening = activity.reduce((s, a) => s + (a.listeningCount || 0), 0);
-        const totStories = activity.reduce((s, a) => s + (a.storiesReadCount || 0), 0);
-        const totReadingSent = activity.reduce((s, a) => s + (a.readingSentencesCount || 0), 0);
-        const totPron = activity.reduce((s, a) => s + (a.pronunciationCount || 0), 0);
-        const totPara = activity.reduce((s, a) => s + (a.paragraphsCount || 0), 0);
+        const totListening = activities.reduce((s, a) => s + (a.listeningCount || 0), 0);
+        const totStories = activities.reduce((s, a) => s + (a.storiesReadCount || 0), 0);
+        const totReadingSent = activities.reduce((s, a) => s + (a.readingSentencesCount || 0), 0);
+        const totPron = activities.reduce((s, a) => s + (a.pronunciationCount || 0), 0);
+        const totPara = activities.reduce((s, a) => s + (a.paragraphsCount || 0), 0);
 
         const modSummaryEl = document.getElementById("stats-all-modules-summary");
         if (modSummaryEl) {
