@@ -572,7 +572,12 @@ class DatabaseManager {
             quizWrongCount: 0,
             vocabTestsCompleted: 0,
             sentenceSessionsCompleted: 0,
-            masteredToday: 0
+            masteredToday: 0,
+            listeningCount: 0,
+            storiesReadCount: 0,
+            readingSentencesCount: 0,
+            pronunciationCount: 0,
+            paragraphsCount: 0
         };
 
         existing.xpEarned = (existing.xpEarned || 0) + xpEarned;
@@ -583,6 +588,21 @@ class DatabaseManager {
         }
         if (extra?.sentenceSessionCompleted) {
             existing.sentenceSessionsCompleted = (existing.sentenceSessionsCompleted || 0) + 1;
+        }
+        if (extra?.listeningDelta) {
+            existing.listeningCount = (existing.listeningCount || 0) + extra.listeningDelta;
+        }
+        if (extra?.storiesDelta) {
+            existing.storiesReadCount = (existing.storiesReadCount || 0) + extra.storiesDelta;
+        }
+        if (extra?.readingSentencesDelta) {
+            existing.readingSentencesCount = (existing.readingSentencesCount || 0) + extra.readingSentencesDelta;
+        }
+        if (extra?.pronunciationDelta) {
+            existing.pronunciationCount = (existing.pronunciationCount || 0) + extra.pronunciationDelta;
+        }
+        if (extra?.paragraphsDelta) {
+            existing.paragraphsCount = (existing.paragraphsCount || 0) + extra.paragraphsDelta;
         }
         await this.put("activity", existing);
 
@@ -731,7 +751,7 @@ class DatabaseManager {
                 if (cfg.githubToken && cfg.username) {
                     await this.syncToGitHubGist({ silent: true, forceOverwrite: true });
                 }
-            } catch (_) {}
+            } catch (_) { }
         }
         return vocab.length;
     }
@@ -960,7 +980,7 @@ class DatabaseManager {
         let storedUserDisplay = "";
         try {
             storedUserDisplay = localStorage.getItem(ACTIVE_USER_STORAGE_KEY) || "";
-        } catch (_) {}
+        } catch (_) { }
 
         const githubToken = this.decodeRepoToken(appCfg.encodedToken);
         const gistId = appCfg.gistId || this.normalizeGistId(dbCfg?.gistId || "");
@@ -1012,7 +1032,7 @@ class DatabaseManager {
                 } else {
                     localStorage.removeItem(ACTIVE_USER_STORAGE_KEY);
                 }
-            } catch (_) {}
+            } catch (_) { }
 
             const profile = await this.get("settings", "profile");
             if (profile) {
@@ -1429,7 +1449,7 @@ class DatabaseManager {
             try {
                 const errJson = await res.json();
                 if (errJson?.message) apiMsg = errJson.message;
-            } catch (_) {}
+            } catch (_) { }
             if (res.status === 401) {
                 throw new Error(`GitHub Token geçersiz veya süresi dolmuş (401${apiMsg ? `: ${apiMsg}` : ""}). Yeni bir 'gist' yetkili Classic Token oluşturun.`);
             }
@@ -1449,7 +1469,7 @@ class DatabaseManager {
             try {
                 const gist = await this.githubRequest(`https://api.github.com/gists/${normGistId}`, { method: "GET" }, cleanTok);
                 if (gist?.id) return gist;
-            } catch (_) {}
+            } catch (_) { }
         }
 
         const gists = await this.githubRequest("https://api.github.com/gists?per_page=50", { method: "GET" }, cleanTok);
@@ -1663,7 +1683,7 @@ class DatabaseManager {
                 if (cfg.githubToken && cfg.username) {
                     await this.syncToGitHubGist({ silent: true });
                 }
-            } catch (_) {}
+            } catch (_) { }
         }, 2500);
     }
 }

@@ -2579,7 +2579,23 @@ class UIController {
         setTxt("stat-active-days-count", `${activeDaysCount} Gün`);
         setTxt("stat-completed-days-sub", `${profile?.completedDaysCount || 0} harita günü tamamlandı`);
 
-        // 4. Son 14 Günlük Çalışma Trend Grafiği (Kelime / Cümle / XP)
+        // 4. Son 14 Günlük Çalışma Trend Grafiği (Tümü + Kelime / Cümle / Dinleme / Okunan Cümle / Telaffuz / Paragraf / XP)
+        const totListening = activity.reduce((s, a) => s + (a.listeningCount || 0), 0);
+        const totStories = activity.reduce((s, a) => s + (a.storiesReadCount || 0), 0);
+        const totReadingSent = activity.reduce((s, a) => s + (a.readingSentencesCount || 0), 0);
+        const totPron = activity.reduce((s, a) => s + (a.pronunciationCount || 0), 0);
+        const totPara = activity.reduce((s, a) => s + (a.paragraphsCount || 0), 0);
+
+        const modSummaryEl = document.getElementById("stats-all-modules-summary");
+        if (modSummaryEl) {
+            modSummaryEl.innerHTML = `
+                <span class="stat-mini-pill">🎧 Dinleme: <strong>${totListening}</strong></span>
+                <span class="stat-mini-pill">📖 Hikaye: <strong>${totStories}</strong> (${totReadingSent} cümle)</span>
+                <span class="stat-mini-pill">🎙️ Telaffuz: <strong>${totPron}</strong></span>
+                <span class="stat-mini-pill">📝 Paragraf: <strong>${totPara}</strong></span>
+            `;
+        }
+
         const last14 = [];
         for (let i = 13; i >= 0; i--) {
             const d = new Date(todayDate);
@@ -2587,35 +2603,90 @@ class UIController {
             const iso = d.toISOString().split("T")[0];
             const rec = actMap.get(iso) || {};
             const wCount = Math.max(rec.wordsStudied || 0, Array.isArray(rec.wordIdsStudied) ? rec.wordIdsStudied.length : 0);
+            const sCount = rec.sentencesCount || 0;
+            const lCount = rec.listeningCount || 0;
+            const rCount = rec.readingSentencesCount || 0;
+            const pCount = rec.pronunciationCount || 0;
+            const paCount = rec.paragraphsCount || 0;
             last14.push({
                 iso,
                 label: d.toLocaleDateString("tr-TR", { day: "numeric", month: "short" }),
                 isToday: i === 0,
+                all: wCount + sCount + lCount + rCount + pCount + paCount,
                 words: wCount,
-                sentences: rec.sentencesCount || 0,
+                sentences: sCount,
+                listening: lCount,
+                reading: rCount,
+                pronunciation: pCount,
+                paragraphs: paCount,
                 xp: rec.xpEarned || 0
             });
         }
 
-        const renderTrendChart = (metric = "words") => {
+        const metricMeta = {
+            all: { unit: "etkinlik", color: "#10b981" },
+            words: { unit: "kelime", color: "#10b981" },
+            sentences: { unit: "cümle", color: "#6366f1" },
+            listening: { unit: "dinleme", color: "#06b6d4" },
+            reading: { unit: "okunan cümle", color: "#a855f7" },
+            pronunciation: { unit: "telaffuz", color: "#ec4899" },
+            paragraphs: { unit: "paragraf", color: "#f97316" },
+            xp: { unit: "XP", color: "#f59e0b" }
+        };
+
+        const renderTrendChart = (metric = "all") => {
             const chartEl = document.getElementById("stats-14day-chart");
+            const lineEl = document.getElementById("stats-14day-line-svg");
             const subEl = document.getElementById("trend-summary-subtitle");
             if (!chartEl) return;
 
-            const vals = last14.map(d => d[metric]);
+            const meta = metricMeta[metric] || metricMeta.all;
+            const vals = last14.map(d => d[metric] || 0);
             const maxVal = Math.max(...vals, 1);
             const sum14 = vals.reduce((a, b) => a + b, 0);
             const sum7 = vals.slice(-7).reduce((a, b) => a + b, 0);
             const avg7 = (sum7 / 7).toFixed(1);
-            const unitLabel = metric === "words" ? "kelime" : (metric === "sentences" ? "cümle" : "XP");
-            const barColor = metric === "words" ? "var(--accent-primary)" : (metric === "sentences" ? "var(--accent-secondary)" : "var(--accent-warning)");
+            const unitLabel = meta.unit;
+            const barColor = meta.color;
 
             if (subEl) {
                 subEl.innerHTML = `Son 7 gün: <strong>${sum7} ${unitLabel}</strong> (günlük ort. <strong>${avg7}</strong>) • Son 14 gün: <strong>${sum14} ${unitLabel}</strong>`;
             }
 
+            // SVG Çizgi / Alan İlerleme Grafiği
+            if (lineEl) {
+                const W = 700, H = 135, padX = 22, padY = 18;
+                const stepX = (W - padX * 2) / (last14.length - 1);
+                const pts = last14.map((d, idx) => {
+                    const x = Math.round(padX + idx * stepX);
+                    const y = Math.round(H - padY - ((d[metric] || 0) / maxVal) * (H - padY * 2));
+                    return { x, y, v: d[metric] || 0, label: d.isToday ? "Bugün" : d.label, iso: d.iso };
+                });
+                const polyPts = pts.map(p => `${p.x},${p.y}`).join(" ");
+                const areaPts = `${pts[0].x},${H - padY} ${polyPts} ${pts[pts.length - 1].x},${H - padY}`;
+                lineEl.innerHTML = `
+                    <svg viewBox="0 0 ${W} ${H}" style="width:100%;height:135px;display:block;overflow:visible;">
+                        <defs>
+                            <linearGradient id="trendAreaGrad" x1="0" y1="0" x2="0" y2="1">
+                                <stop offset="0%" stop-color="${barColor}" stop-opacity="0.32" />
+                                <stop offset="100%" stop-color="${barColor}" stop-opacity="0.02" />
+                            </linearGradient>
+                        </defs>
+                        <line x1="${padX}" y1="${H - padY}" x2="${W - padX}" y2="${H - padY}" stroke="rgba(148,163,184,0.25)" stroke-width="1" />
+                        <line x1="${padX}" y1="${Math.round(H / 2)}" x2="${W - padX}" y2="${Math.round(H / 2)}" stroke="rgba(148,163,184,0.14)" stroke-dasharray="4 4" stroke-width="1" />
+                        <polygon points="${areaPts}" fill="url(#trendAreaGrad)" />
+                        <polyline points="${polyPts}" fill="none" stroke="${barColor}" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+                        ${pts.map(p => `
+                            <circle cx="${p.x}" cy="${p.y}" r="${p.v > 0 ? 4.5 : 2.5}" fill="${p.v > 0 ? barColor : "var(--border-color)"}" stroke="var(--bg-secondary)" stroke-width="1.5">
+                                <title>${p.iso}: ${p.v} ${unitLabel}</title>
+                            </circle>
+                        `).join("")}
+                    </svg>
+                `;
+            }
+
             chartEl.innerHTML = last14.map(d => {
-                const v = d[metric];
+                const v = d[metric] || 0;
                 const hPct = v > 0 ? Math.max(8, Math.round((v / maxVal) * 100)) : 3;
                 return `
                     <div class="trend-bar-col ${d.isToday ? "is-today" : ""}" title="${d.iso}: ${v} ${unitLabel}">
@@ -2638,7 +2709,7 @@ class UIController {
                     renderTrendChart(btn.getAttribute("data-trend"));
                 };
             });
-            const activeTab = trendTabs.querySelector(".scenario-pill.active")?.getAttribute("data-trend") || "words";
+            const activeTab = trendTabs.querySelector(".scenario-pill.active")?.getAttribute("data-trend") || "all";
             renderTrendChart(activeTab);
         }
 
@@ -4424,7 +4495,7 @@ class UIController {
             } else {
                 sessionEnded = true;
                 this.clearActiveQuizListeners();
-                await window.dbManager.logDailyActivity(30, 0, null);
+                await window.dbManager.logDailyActivity(30, 0, null, { pronunciationDelta: passedCount });
                 await this.updateHUD();
                 this.launchConfetti();
                 this.showToast(`🎉 Telaffuz pratiği bitti! (${passedCount}/${items.length} doğru telaffuz • +30 XP)`);
@@ -5075,7 +5146,7 @@ class UIController {
                 );
                 const passed = ev.score >= 70;
                 if (passed) {
-                    await window.dbManager.logDailyActivity(45, 3, ev.score);
+                    await window.dbManager.logDailyActivity(45, 3, ev.score, { paragraphsDelta: 1 });
                     await this.updateHUD();
                 }
                 resBox.innerHTML = `
@@ -5451,7 +5522,7 @@ class UIController {
         document.getElementById("btn-story-finish")?.addEventListener("click", async () => {
             document.removeEventListener("click", closeOnOutsideClick);
             hidePopup();
-            await window.dbManager.logDailyActivity(25, 0, null);
+            await window.dbManager.logDailyActivity(25, 0, null, { storiesDelta: 1, readingSentencesDelta: sentences.length });
             await this.updateHUD();
             this.launchConfetti();
             this.showToast("📖 Hikaye okuması tamamlandı! (+25 XP)");
@@ -5640,7 +5711,7 @@ class UIController {
                 totalSolved++;
                 if (isInfinite) {
                     if (totalSolved % 5 === 0) {
-                        await window.dbManager.logDailyActivity(10, 0, null);
+                        await window.dbManager.logDailyActivity(10, 0, null, { listeningDelta: 5 });
                         await this.updateHUD();
                     }
                     if (idx < items.length - 1) {
@@ -5656,7 +5727,7 @@ class UIController {
                     idx++;
                     renderStep();
                 } else {
-                    await window.dbManager.logDailyActivity(35, 0, null);
+                    await window.dbManager.logDailyActivity(35, 0, null, { listeningDelta: Math.max(1, correctCount) });
                     await this.updateHUD();
                     this.launchConfetti();
                     this.showToast(`🎉 Dinleme pratiği tamamlandı! (${correctCount}/${items.length} doğru • +35 XP)`);

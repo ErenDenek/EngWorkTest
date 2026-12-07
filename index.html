@@ -371,19 +371,26 @@
                 </div>
             </div>
 
-            <!-- Son 14 Günlük Çalışma Grafiği (Kelime / Cümle / XP) -->
+            <!-- Son 14 Günlük Çalışma Grafiği (Tüm Modüller + Çizgi & Sütun Grafik) -->
             <div class="glass-panel trend-chart-panel" style="margin-bottom:1.25rem;">
                 <div class="panel-header" style="margin-bottom:0.85rem;">
                     <div>
-                        <h3>📊 Son 14 Günlük Çalışma Trendi</h3>
+                        <h3>📊 Son 14 Günlük Çalışma Trendi (Tüm İstatistikler)</h3>
                         <p class="text-muted" id="trend-summary-subtitle">Son 7 ve 14 günlük tempo analizi</p>
                     </div>
                     <div class="scenario-pills" id="stats-trend-tabs">
-                        <button type="button" class="scenario-pill active" data-trend="words">📚 Kelime</button>
+                        <button type="button" class="scenario-pill active" data-trend="all">📈 Tümü</button>
+                        <button type="button" class="scenario-pill" data-trend="words">📚 Kelime</button>
                         <button type="button" class="scenario-pill" data-trend="sentences">✍️ Cümle</button>
+                        <button type="button" class="scenario-pill" data-trend="listening">🎧 Dinleme</button>
+                        <button type="button" class="scenario-pill" data-trend="reading">📖 Okunan Cümle</button>
+                        <button type="button" class="scenario-pill" data-trend="pronunciation">🎙️ Telaffuz</button>
+                        <button type="button" class="scenario-pill" data-trend="paragraphs">📝 Paragraf</button>
                         <button type="button" class="scenario-pill" data-trend="xp">⚡ XP</button>
                     </div>
                 </div>
+                <div id="stats-all-modules-summary" class="scenario-pills" style="margin-bottom:0.9rem;"></div>
+                <div id="stats-14day-line-svg" style="width:100%;margin-bottom:0.85rem;"></div>
                 <div id="stats-14day-chart" class="trend-bars-container"></div>
             </div>
 
